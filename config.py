@@ -18,7 +18,7 @@ for idx in range(1, 10):
 
 GEMINI_API_KEY = GEMINI_API_KEYS[0] if GEMINI_API_KEYS else ""
 
-# Autonomous Dynamic Model Resolver (Auto-upgrades to latest Gemini model, e.g. Gemini 4 Argon, and respects user overrides)
+# Autonomous Dynamic Model Resolver (Auto-upgrades to latest Gemini model, e.g. Gemini 4 Hydrogen, and respects user overrides)
 try:
     from growth.model_resolver import (
         get_latest_gemini_model,
@@ -27,9 +27,9 @@ try:
         get_runtime_model,
         call_gemini_resilient,
     )
-    GEMINI_MODEL = get_latest_gemini_model(fallback=os.getenv("GEMINI_MODEL", "gemini-4-argon"))
+    GEMINI_MODEL = get_latest_gemini_model(fallback=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"))
 except Exception:
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-argon")
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
 
 
 def set_active_model(model_name: str) -> None:

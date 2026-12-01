@@ -570,7 +570,7 @@ Respond ONLY with valid JSON matching this schema:
                         response_mime_type="application/json",
                         temperature=0.35,
                     ),
-                    tier="argon",
+                    tier="hydrogen",
                     task_name="YouTube Growth Strategy Evolution",
                 )
                 parsed = json.loads(res.text)

@@ -152,7 +152,7 @@ class YouTubeAgent:
                 script = LongVideoScript(**json.load(f))
             report(10, f"Resumed standard video script: '{script.title[:40]}...'", 6)
         else:
-            report(5, "Generating 16:9 masterclass video script with Gemini 4 Argon...", 6)
+            report(5, "Generating 16:9 masterclass video script with Gemini 4 Hydrogen...", 6)
             script = self.script_gen.generate_long_video_script(topic=topic, callback=lambda m: report(5, m, 6))
             with open(script_file, "w", encoding="utf-8") as f:
                 json.dump(script.model_dump(), f, indent=2)
@@ -1005,7 +1005,7 @@ def main():
     parser.add_argument("--growth", action="store_true", help="Display evolving channel growth analytics and memory")
     parser.add_argument("--no-resume", action="store_true", help="Force new run without resuming incomplete checkpoints")
     parser.add_argument("--force", action="store_true", help="Bypass the 1-run-per-day rate limiter")
-    parser.add_argument("--model", type=str, default=None, help="Explicitly specify or prioritize Gemini AI model (e.g. 'gemini-4-argon', 'gemini-3.8-flash')")
+    parser.add_argument("--model", type=str, default=None, help="Explicitly specify or prioritize Gemini AI model (e.g. 'gemini-4-hydrogen', 'gemini-4-argon')")
     parser.add_argument("--content-type", choices=["both", "shorts", "videos"], default="both", help="Content format: 'both' (Shorts + Standard 16:9 Video), 'shorts' (Shorts only), 'videos' (Standard 16:9 Video only)")
     parser.add_argument("--shorts-only", action="store_true", help="Generate and upload YouTube Shorts only (skip standard video)")
     parser.add_argument("--video-only", action="store_true", help="Generate and upload Standard 16:9 YouTube Video only (skip shorts)")

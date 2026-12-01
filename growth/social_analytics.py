@@ -387,7 +387,7 @@ Respond ONLY with valid JSON matching this schema:
                         response_mime_type="application/json",
                         temperature=0.4,
                     ),
-                    tier="argon",
+                    tier="hydrogen",
                     task_name="Social Growth Strategy Evolution",
                 )
                 parsed = json.loads(res.text)

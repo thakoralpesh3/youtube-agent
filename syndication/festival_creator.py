@@ -452,14 +452,19 @@ Reasoning Directives:
 - Do NOT include scene headers or stage directions. Output ONLY the spoken narration text in the requested native script.
 """
         try:
-            text, _model = call_gemini_resilient(
-                prompt=prompt,
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=25000.0))
+            res, _model = call_gemini_resilient(
+                client=client,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.75),
                 preferred_model=self.model_name,
-                tier="argon",
-                temperature=0.75,
-                timeout_ms=25000.0,
+                tier="hydrogen",
+                task_name="Social Festive Reel Script",
             )
-            cleaned = text.strip().replace('"', "").replace("\n", " ")
+            cleaned = (res.text or "").strip().replace('"', "").replace("\n", " ")
             if len(cleaned) > 30:
                 validate_family_safe(cleaned)
                 return cleaned
@@ -695,14 +700,19 @@ Reasoning Directives:
                 f"{social_context}\n"
                 "Rules: 100% family-safe, zero hashtags, include one clear save/share prompt for Royal Enfield riders."
             )
-            text, _ = call_gemini_resilient(
-                prompt=prompt,
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=15000.0))
+            res, _ = call_gemini_resilient(
+                client=client,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.75),
                 preferred_model=self.model_name,
-                tier="argon",
-                temperature=0.75,
-                timeout_ms=15000.0,
+                tier="hydrogen",
+                task_name="Social Adaptive Caption Hook",
             )
-            cleaned = text.strip().replace('"', "")
+            cleaned = (res.text or "").strip().replace('"', "")
             if len(cleaned) >= 15 and len(cleaned) <= 260:
                 validate_family_safe(cleaned)
                 evolved_hook = f"\n\n{cleaned}"

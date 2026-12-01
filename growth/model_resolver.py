@@ -33,35 +33,49 @@ DEPRECATED_MODELS = {
     "gemini-pro",
 }
 DEFAULT_TIER_FALLBACKS = {
+    "hydrogen": [
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-flash-lite",
+    ],
     "argon": [
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
-        "gemini-4-argon",
         "gemini-3.1-pro-preview",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
     ],
     "flash": [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
         "gemini-flash-latest",
         "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-4-argon",
     ],
     "pro": [
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.1-pro-preview",
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
-        "gemini-3.1-pro-preview",
         "gemini-pro-latest",
-        "gemini-4-argon",
-        "gemini-3.8-flash",
     ],
     "fast": [
+        "gemini-4-hydrogen",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
@@ -70,15 +84,16 @@ DEFAULT_TIER_FALLBACKS = {
         "gemini-3.8-flash",
     ],
     "vision": [
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
-        "gemini-3.8-flash",
-        "gemini-4-argon",
     ],
 }
 
-DEFAULT_FALLBACK_CANDIDATES = DEFAULT_TIER_FALLBACKS["argon"]
+DEFAULT_FALLBACK_CANDIDATES = DEFAULT_TIER_FALLBACKS["hydrogen"]
 
 # Global runtime user override
 _RUNTIME_MODEL_OVERRIDE: Optional[str] = None
@@ -123,7 +138,7 @@ class ModelResolver:
         if clean_name.startswith("gemini-2.5-flash") or clean_name.startswith("gemini-1.") or clean_name.startswith("gemini-2.0"):
             return None
 
-        match = re.match(r"^gemini-(\d+(?:\.\d+)*)-(argon|flash|pro)(?:-(lite))?(?:-(preview))?$", clean_name, re.IGNORECASE)
+        match = re.match(r"^gemini-(\d+(?:\.\d+)*)-(hydrogen|carbon|neon|argon|flash|pro)(?:-(lite))?(?:-(preview))?$", clean_name, re.IGNORECASE)
         if not match:
             return None
 
@@ -225,6 +240,7 @@ class ModelResolver:
             )
             all_models = list(client.models.list())
 
+            hydrogen_models: List[Tuple[Tuple[int, ...], bool, str]] = []
             argon_models: List[Tuple[Tuple[int, ...], bool, str]] = []
             flash_models: List[Tuple[Tuple[int, ...], bool, str]] = []
             pro_models: List[Tuple[Tuple[int, ...], bool, str]] = []
@@ -247,35 +263,43 @@ class ModelResolver:
                 parsed = self.parse_model_info(clean_name)
                 if parsed:
                     ver_tuple, is_stable, tier, is_lite = parsed
-                    if tier == "argon":
+                    if tier == "hydrogen":
+                        hydrogen_models.append((ver_tuple, is_stable, clean_name))
+                    elif tier == "argon":
                         argon_models.append((ver_tuple, is_stable, clean_name))
                     elif is_lite:
                         lite_models.append((ver_tuple, is_stable, clean_name))
-                    elif tier == "pro":
+                    elif tier in ("pro", "carbon", "neon"):
                         pro_models.append((ver_tuple, is_stable, clean_name))
                     else:
                         flash_models.append((ver_tuple, is_stable, clean_name))
 
             # Sort descending: newest semantic version first, then stable over preview
+            hydrogen_models.sort(key=lambda x: (x[0], x[1]), reverse=True)
             argon_models.sort(key=lambda x: (x[0], x[1]), reverse=True)
             flash_models.sort(key=lambda x: (x[0], x[1]), reverse=True)
             pro_models.sort(key=lambda x: (x[0], x[1]), reverse=True)
             lite_models.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
+            sorted_hydrogen = [m[2] for m in hydrogen_models]
             sorted_argon = [m[2] for m in argon_models]
             sorted_flash = [m[2] for m in flash_models]
             sorted_pro = [m[2] for m in pro_models]
             sorted_lite = [m[2] for m in lite_models]
 
-            if not sorted_argon and "gemini-4-argon" in [getattr(m, "name", "").replace("models/", "").strip() for m in all_models]:
+            raw_names = [getattr(m, "name", "").replace("models/", "").strip() for m in all_models]
+            if not sorted_hydrogen and "gemini-4-hydrogen" in raw_names:
+                sorted_hydrogen = ["gemini-4-hydrogen"]
+            if not sorted_argon and "gemini-4-argon" in raw_names:
                 sorted_argon = ["gemini-4-argon"]
 
             tier_candidates: Dict[str, List[str]] = {
-                "argon": sorted_argon + sorted_pro + sorted_flash,
-                "flash": sorted_argon + sorted_flash + sorted_lite + ["gemini-flash-latest"],
-                "pro": sorted_argon + sorted_pro + sorted_flash[:2],
-                "fast": sorted_lite + sorted_flash + sorted_argon,
-                "vision": [m for m in (sorted_argon + sorted_flash) if "tts" not in m and "transcribe" not in m],
+                "hydrogen": sorted_hydrogen + sorted_argon + sorted_flash + sorted_pro,
+                "argon": sorted_hydrogen + sorted_argon + sorted_pro + sorted_flash,
+                "flash": sorted_hydrogen + sorted_argon + sorted_flash + sorted_lite + ["gemini-flash-latest"],
+                "pro": sorted_hydrogen + sorted_argon + sorted_pro + sorted_flash[:2],
+                "fast": sorted_hydrogen + sorted_lite + sorted_flash + sorted_argon,
+                "vision": [m for m in (sorted_hydrogen + sorted_argon + sorted_flash) if "tts" not in m and "transcribe" not in m],
             }
 
             for k in tier_candidates:
@@ -286,8 +310,8 @@ class ModelResolver:
                 tier_candidates[k] = deduped
 
             latest_model = (
-                tier_candidates["argon"][0]
-                if tier_candidates.get("argon")
+                tier_candidates["hydrogen"][0]
+                if tier_candidates.get("hydrogen")
                 else (tier_candidates["flash"][0] if tier_candidates.get("flash") else DEFAULT_FALLBACK_CANDIDATES[0])
             )
 
@@ -318,9 +342,9 @@ class ModelResolver:
 _resolver = ModelResolver()
 
 
-def get_latest_gemini_model(fallback: str = "gemini-4-argon", force_refresh: bool = False) -> str:
+def get_latest_gemini_model(fallback: str = "gemini-4-hydrogen", force_refresh: bool = False) -> str:
     """
-    Returns the latest available Gemini model string (default: 'gemini-4-argon').
+    Returns the latest available Gemini model string (default: 'gemini-4-hydrogen').
     Respects runtime user override if set.
     """
     runtime_override = get_runtime_model()
@@ -336,7 +360,7 @@ def get_latest_gemini_model(fallback: str = "gemini-4-argon", force_refresh: boo
 
 def get_candidate_models(
     preferred: Optional[str] = None,
-    tier: str = "argon",
+    tier: str = "hydrogen",
 ) -> List[str]:
     """
     Returns an ordered list of candidate models from newest/best to fallback.
@@ -345,7 +369,7 @@ def get_candidate_models(
     2. Preferred model passed as argument
     3. Tier-based candidates sorted by semantic version
     """
-    tier_key = tier.lower() if tier.lower() in DEFAULT_TIER_FALLBACKS else "argon"
+    tier_key = tier.lower() if tier.lower() in DEFAULT_TIER_FALLBACKS else "hydrogen"
     try:
         _, tier_map = _resolver.discover_models()
         candidates = list(tier_map.get(tier_key, DEFAULT_TIER_FALLBACKS[tier_key]))
@@ -393,7 +417,7 @@ def call_gemini_resilient(
     contents: Any,
     config: Optional[Any] = None,
     preferred_model: Optional[str] = None,
-    tier: str = "argon",
+    tier: str = "hydrogen",
     task_name: str = "Gemini Operation",
 ) -> Tuple[Any, str]:
     """

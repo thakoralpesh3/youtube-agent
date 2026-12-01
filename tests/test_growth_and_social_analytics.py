@@ -252,8 +252,8 @@ class TestYouTubeAndSocialAnalytics(unittest.TestCase):
             "recommended_daily_angles": ["Clutch Plate Life Check"],
         }):
             with patch("syndication.festival_creator.call_gemini_resilient", return_value=(
-                "Save this Royal Enfield check before your next highway ride!",
-                "gemini-3-flash-preview",
+                SimpleNamespace(text="Save this Royal Enfield check before your next highway ride!"),
+                "gemini-4-hydrogen",
             )):
                 creator = ChamundaFestivalCreator(api_key="dummy-key")
                 cap = creator.generate_caption(fest, lang="en")
@@ -271,6 +271,19 @@ class TestYouTubeAndSocialAnalytics(unittest.TestCase):
             res = uploader.post_instagram_reel_direct(Path("/tmp/fake_reel.mp4"), "Test Reel")
             self.assertEqual(res["status"], "PUBLISHED")
             self.assertEqual(res["url"], "https://www.instagram.com/reel/REEL123/")
+
+    def test_model_resolver_prioritizes_gemini_4_hydrogen(self):
+        from growth.model_resolver import ModelResolver, get_candidate_models
+
+        parsed = ModelResolver.parse_model_info("models/gemini-4-hydrogen")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], (4,))
+        self.assertEqual(parsed[2], "hydrogen")
+
+        with patch("growth.model_resolver._resolver.discover_models", side_effect=RuntimeError("offline")):
+            candidates = get_candidate_models(tier="hydrogen")
+            self.assertEqual(candidates[0], "gemini-4-hydrogen")
+            self.assertIn("gemini-4-argon", candidates)
 
 
 if __name__ == "__main__":

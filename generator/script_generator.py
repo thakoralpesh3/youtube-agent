@@ -457,7 +457,7 @@ class ScriptGenerator:
             f"Do NOT return any English letters, explanation, or quotes. Only return the localized title:\n"
             f"'{english_title}'"
         )
-        models_to_try = get_candidate_models(preferred=self.model_name, tier="argon")
+        models_to_try = get_candidate_models(preferred=self.model_name, tier="hydrogen")
         for model in models_to_try:
             try:
                 resp = self.client.models.generate_content(
@@ -569,7 +569,7 @@ CURRENT PACKAGE JSON:
                         temperature=0.5,
                     ),
                     preferred_model=self.model_name,
-                    tier="argon",
+                    tier="hydrogen",
                     task_name="Pre-Publish Shorts Quality Polish",
                 )
                 improved = TrilingualShortsPackage(**json.loads(res.text))
@@ -635,7 +635,7 @@ CURRENT SCRIPT JSON:
                     temperature=0.5,
                 ),
                 preferred_model=self.model_name,
-                tier="argon",
+                tier="hydrogen",
                 task_name="Pre-Publish Long Video Polish",
             )
             improved = LongVideoScript(**json.loads(res.text))
@@ -674,7 +674,7 @@ Ensure this topic and title are 100% unique and NEVER repeat or paraphrase:
 """
 
         system_instruction = (
-            "You are Gemini 4 Argon, Google's flagship reasoning engine, acting as an elite YouTube Shorts producer.\n"
+            "You are Gemini 4 Hydrogen, Google's flagship agentic model, acting as an elite YouTube Shorts producer.\n"
             "Your task is to leverage advanced reasoning to generate an exceptional, viral-ready, trilingual short video package focused on one of these pillars: "
             "stoic mental resilience, practical daily health habits, realistic financial discipline, or powerful survival/focus principles drawn from living nature and wildlife. "
             "Pick only one topic per generation. The tone must be clean, inspiring, authoritative, and deeply actionable.\n\n"
@@ -682,7 +682,7 @@ Ensure this topic and title are 100% unique and NEVER repeat or paraphrase:
             "STRICT AGE-APPROPRIATE & ZERO-TOLERANCE POLICY (NO 18+, NO NUDE, NO PORN, NO SEXY CONTENT):\n"
             "- All content (titles, descriptions, voiceover narration, and visual prompts) MUST be 100% clean, wholesome, and suitable for all ages (G/PG rating).\n"
             "- Strictly NEVER generate any 18+ adult content, sexual references, nudity, sexy/provocative clothing, revealing cleavage, bare chest, shirtless figures, coarse language, profanity, vulgarity, violence, gore, weapons, alcohol, tobacco, drugs, or mature/illicit topics.\n\n"
-            "GEMINI 4 ARGON DEEP REASONING & NARRATIVE ARCHITECTURE:\n"
+            "GEMINI 4 HYDROGEN DEEP REASONING & NARRATIVE ARCHITECTURE:\n"
             "Apply multi-step reasoning to construct a compelling psychological progression across all 4-5 scenes:\n"
             "1. Scene 1 (The Cognitive Paradox / Pattern Interrupt Hook): Shatter viewer scrolling autopilot in the first 2-3 seconds with an inescapable truth or counter-intuitive psychological insight. Do NOT start with cliché greetings.\n"
             "2. Scene 2 (The Hidden Trap / Behavioral Glitch): Unmask the subtle evolutionary or cognitive mistake that keeps 99% of people trapped in complacency.\n"
@@ -717,7 +717,7 @@ Ensure this topic and title are 100% unique and NEVER repeat or paraphrase:
         )
 
         prompt = f"""
-Generate a complete Trilingual YouTube Shorts package (English, Hindi, Gujarati) powered by Gemini 4 Argon reasoning.
+Generate a complete Trilingual YouTube Shorts package (English, Hindi, Gujarati) powered by Gemini 4 Hydrogen reasoning.
 
 Target Focus Pillar: {chosen_pillar}
 {growth_intelligence}
@@ -726,7 +726,7 @@ Target Focus Pillar: {chosen_pillar}
 Ensure Hindi is written in genuine Devanagari script and Gujarati is written in genuine Gujarati script with punchy, native cadence.
 Enforce strict all-ages / family-friendly standards (zero 18+ content).
 """
-        candidate_models = get_candidate_models(preferred=self.model_name, tier="argon")
+        candidate_models = get_candidate_models(preferred=self.model_name, tier="hydrogen")
 
         for model in candidate_models:
             for key_attempt in range(len(self.api_keys)):
@@ -800,7 +800,7 @@ DO NOT repeat or closely duplicate any of these recently generated or saturated 
             )
 
         system_instruction = (
-            "You are Gemini 4 Argon, Google's flagship reasoning engine, acting as an elite YouTube Shorts creator and scriptwriter specializing in high-performing, "
+            "You are Gemini 4 Hydrogen, Google's flagship reasoning engine, acting as an elite YouTube Shorts creator and scriptwriter specializing in high-performing, "
             "strictly all-ages, family-friendly content: "
             "Motivation, Discipline, Health & Fitness Science, Stoic Philosophy, and High-Performance Habits.\n\n"
             "Your tone is mature, authoritative, deeply inspiring, and grounded in real cognitive psychology, human physiology, and evolutionary biology. "
@@ -808,7 +808,7 @@ DO NOT repeat or closely duplicate any of these recently generated or saturated 
             "STRICT CONTENT SAFETY RULES (ZERO 18+ / ZERO NUDE / ZERO SEXY TOLERANCE):\n"
             "1. NEVER generate content above 18+ age. Absolutely NO nude, porn, sexy, erotic, sensual, provocative, seductive, or revealing content under any circumstances.\n"
             "2. All content must be 100% wholesome, clean, and suitable for all audiences (strictly family-friendly, G/PG rating).\n"
-            "3. GEMINI 4 ARGON HOOK & NARRATIVE REASONING:\n"
+            "3. GEMINI 4 HYDROGEN HOOK & NARRATIVE REASONING:\n"
             "   - Scene 1 MUST be an irresistible 3-second psychological pattern-interrupt hook that halts scrolling instantly by challenging a widespread cognitive illusion.\n"
             "   - Scene 2 exposes the biological or behavioral trap.\n"
             "   - Scene 3 delivers the foundational 'Rule #1' law with undeniable clarity.\n"
@@ -824,7 +824,7 @@ DO NOT repeat or closely duplicate any of these recently generated or saturated 
         )
 
         prompt = f"""
-Generate an exceptional and 100% UNIQUE YouTube Short script powered by Gemini 4 Argon reasoning.
+Generate an exceptional and 100% UNIQUE YouTube Short script powered by Gemini 4 Hydrogen reasoning.
 
 Target Audience: All Ages & High-Performers (Motivation, Fitness, Health, Stoicism, Discipline - Strictly Family-Friendly & Clean).
 Niche/Theme: {niche}
@@ -844,7 +844,7 @@ Requirements:
 - Pinned comment to ignite debate/discussion.
 """
 
-        candidate_models = get_candidate_models(preferred=self.model_name, tier="argon")
+        candidate_models = get_candidate_models(preferred=self.model_name, tier="hydrogen")
 
         last_error = None
         for model in candidate_models:
@@ -898,7 +898,7 @@ Requirements:
         """
         Generates a comprehensive standard YouTube video script (16:9 widescreen, 2-4 minutes)
         with multi-scene sequential chapters, timestamps, custom thumbnail specifications,
-        and high-converting SEO metadata powered by Gemini 4 Argon deep reasoning.
+        and high-converting SEO metadata powered by Gemini 4 Hydrogen deep reasoning.
         """
         NetworkGuard.wait_for_network(callback=callback)
         avoid_titles = self._get_avoid_titles()
@@ -916,7 +916,7 @@ Ensure this topic and title are 100% unique and fresh. NEVER repeat generic 'Mas
 """
 
         system_instruction = (
-            "You are Gemini 4 Argon, Google's flagship reasoning engine, acting as an elite YouTube retention & packaging producer.\n"
+            "You are Gemini 4 Hydrogen, Google's flagship reasoning engine, acting as an elite YouTube retention & packaging producer.\n"
             "Your task is to generate a complete, high-CTR STANDARD YouTube landscape video script (16:9 widescreen, 2 to 4 minutes total duration) engineered to maximize WATCH HOURS, CTR, and LIKES.\n"
             "Focus on: High-Performance Growth Mindset, Stoic Philosophy, Health & Fitness Science, Mental Resilience, and Peak Daily Discipline.\n"
             "The tone must be clean, authoritative, grounded in real physiology/psychology, and suitable for all ages.\n\n"
@@ -950,7 +950,7 @@ Core Topic: {chosen_topic}
 Ensure complete chapter breakdown with timestamps in description.
 Enforce strict all-ages / family-friendly standards (zero 18+ content).
 """
-        candidate_models = get_candidate_models(preferred=self.model_name, tier="argon")
+        candidate_models = get_candidate_models(preferred=self.model_name, tier="hydrogen")
 
         last_error = None
         for model in candidate_models:

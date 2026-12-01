@@ -306,7 +306,7 @@ If it is an ordinary day with no notable festival or celebration, return:
 """
         from google import genai
         client = genai.Client(api_key=self.api_key)
-        candidate_models = get_candidate_models(preferred=self.model_name, tier="argon")
+        candidate_models = get_candidate_models(preferred=self.model_name, tier="hydrogen")
 
         for model in candidate_models:
             try:
