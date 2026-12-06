@@ -1,0 +1,52 @@
+name: Kaggle 24/7 Agent Bridge
+
+on:
+  schedule:
+    # Re-launch Kaggle notebook every 10 hours (before Kaggle's 12h session limit)
+    - cron: '0 */10 * * *'
+  workflow_dispatch:
+
+jobs:
+  launch-kaggle-runner:
+    name: Push & Verify Kaggle 24/7 Notebook
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Kaggle CLI
+        run: pip install -q kaggle
+
+      - name: Validate Kaggle Secrets
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "ERROR: Set KAGGLE_USERNAME and KAGGLE_KEY in GitHub Repository Secrets."
+            exit 1
+          fi
+
+      - name: Push & Verify Kaggle Notebook Execution
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          python3 -c '
+          import json, os
+          from pathlib import Path
+          p = Path("kaggle/kernel-metadata.json")
+          data = json.loads(p.read_text())
+          data["id"] = f"{os.environ[\"KAGGLE_USERNAME\"]}/youtube-social-agent-24x7"
+          p.write_text(json.dumps(data, indent=2))
+          '
+          kaggle kernels push -p kaggle
+          sleep 15
+          kaggle kernels status "${KAGGLE_USERNAME}/youtube-social-agent-24x7"
