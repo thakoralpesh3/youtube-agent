@@ -1125,14 +1125,18 @@ Subscribe to Daily Growth for practical breakdowns in focus, health, and stoic d
             pinned_comment=f"Which of the 3 steps for {short_focus} will you try tomorrow morning? Comment 1, 2, or 3 below!",
         )
 
-    def _create_fallback_trilingual_package(self, topic: str) -> TrilingualShortsPackage:
+    def _create_fallback_trilingual_package(
+        self,
+        topic: str,
+        avoid_titles: Optional[List[str]] = None,
+    ) -> TrilingualShortsPackage:
         """
         Constructs a fresh, fast-paced, non-duplicate TrilingualShortsPackage
         across English, Hindi (Devanagari), and Gujarati when Gemini API quota
         is exhausted, selecting from a rotating multi-topic pool and filtering
         out saturated/recently uploaded titles.
         """
-        avoid_titles = self._get_avoid_titles()
+        avoid_titles = avoid_titles if avoid_titles is not None else self._get_avoid_titles()
         presets = [
             {
                 "keywords": ["sleep", "morning", "health", "energy", "vitality"],

@@ -205,7 +205,10 @@ class TestYouTubeAndSocialAnalytics(unittest.TestCase):
             with patch.object(sg.growth_engine, "get_saturated_titles", return_value=[
                 "Why 90% Wake Up Exhausted After 8 Hours #Shorts",
             ]):
-                pkg = sg._create_fallback_trilingual_package("stoic calm anger")
+                pkg = sg._create_fallback_trilingual_package(
+                    "stoic calm anger",
+                    avoid_titles=["Stop Letting Small Things Break You #Shorts"],
+                )
                 self.assertNotIn(
                     pkg.english.title,
                     {
