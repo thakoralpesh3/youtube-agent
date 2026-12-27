@@ -102,38 +102,69 @@ def _get_blocked_duplicate_titles(cache: Dict[str, Any]) -> Set[str]:
 
 
 def _extract_metadata_for_video(video_path: Path, run_dir: Path) -> Dict[str, Any]:
-    """Extracts title, description, and tags from summary.json, package.json, or script.json."""
+    """Extracts complete YouTube Studio upload-page metadata from summary/script/package files."""
     title = None
     desc = None
     tags = ["shorts", "dailygrowth", "mindset", "success"]
+    pinned_comment = None
+    category_id = str(getattr(config, "DEFAULT_CATEGORY_ID", "27"))
+    contains_synthetic_media = bool(getattr(config, "YOUTUBE_CONTAINS_SYNTHETIC_MEDIA", False))
+    recording_date = None
+    localizations = None
+    playlist_name = None
 
     is_standard = video_path.name.startswith("final_video") and not video_path.name.startswith("final_short")
+    lang_code = "en"
+    if not is_standard:
+        if "_hi" in video_path.stem:
+            lang_code = "hi"
+        elif "_gu" in video_path.stem:
+            lang_code = "gu"
+
     thumb_path = run_dir / "thumbnail.jpg"
     thumbnail_path = str(thumb_path.resolve()) if (thumb_path.exists() and thumb_path.stat().st_size > 1000) else None
+
+    # Auto-discover combined SRT subtitle track in run_dir
+    srt_candidates = (
+        [run_dir / "captions_long.srt", run_dir / "captions.srt"]
+        if is_standard
+        else [run_dir / f"captions_{lang_code}.srt", run_dir / "captions.srt"]
+    )
+    srt_path = next((str(p.resolve()) for p in srt_candidates if p.exists() and p.stat().st_size > 0), None)
 
     # 1. Try summary.json
     sum_file = run_dir / "summary.json"
     if sum_file.exists():
         try:
             sdata = json.loads(sum_file.read_text(encoding="utf-8"))
+            ai_disc = sdata.get("ai_disclosure") or {}
+            if isinstance(ai_disc, dict) and ai_disc.get("requires_youtube_disclosure") is not None:
+                contains_synthetic_media = bool(ai_disc.get("requires_youtube_disclosure"))
             if is_standard and "youtube_video" in sdata and isinstance(sdata["youtube_video"], dict):
                 yv = sdata["youtube_video"]
+                yv_ai = yv.get("ai_disclosure") or {}
+                if isinstance(yv_ai, dict) and yv_ai.get("requires_youtube_disclosure") is not None:
+                    contains_synthetic_media = bool(yv_ai.get("requires_youtube_disclosure"))
                 return {
                     "title": yv.get("title"),
                     "description": yv.get("description"),
                     "tags": yv.get("tags", ["masterclass", "dailygrowth", "mindset", "success", "habits"]),
                     "thumbnail_path": yv.get("thumbnail_path") or thumbnail_path,
+                    "pinned_comment": yv.get("pinned_comment"),
+                    "category_id": str(yv.get("category_id", category_id)),
+                    "default_language": yv.get("default_language", "en"),
+                    "default_audio_language": yv.get("default_audio_language", "en"),
+                    "srt_path": yv.get("srt_path") or srt_path,
+                    "playlist_name": yv.get("playlist_name"),
+                    "contains_synthetic_media": contains_synthetic_media,
+                    "has_paid_product_placement": bool(yv.get("has_paid_product_placement", False)),
+                    "recording_date": yv.get("recording_date"),
                     "is_standard": True,
                 }
             topic = sdata.get("topic", "")
-            if "_hi" in video_path.stem:
-                title = sdata.get("details", {}).get("titles", {}).get("hi") or sdata.get("title")
-            elif "_gu" in video_path.stem:
-                title = sdata.get("details", {}).get("titles", {}).get("gu") or sdata.get("title")
-            else:
-                title = sdata.get("details", {}).get("titles", {}).get("en") or sdata.get("title")
+            title = sdata.get("details", {}).get("titles", {}).get(lang_code) or sdata.get("title")
             if not desc and topic:
-                desc = f"{topic}\n\nMaster your habits and mindset with Daily Growth. #Shorts #DailyGrowth"
+                desc = f"{topic}\n\nBuild daily discipline and clarity with Daily Growth. #Shorts #DailyGrowth"
         except Exception:
             pass
 
@@ -148,7 +179,14 @@ def _extract_metadata_for_video(video_path: Path, run_dir: Path) -> Dict[str, An
                 "tags": ldata.get("tags", ["masterclass", "dailygrowth", "mindset", "success"]),
                 "thumbnail_path": thumbnail_path,
                 "pinned_comment": ldata.get("pinned_comment"),
-                "category_id": ldata.get("category_id", "27"),
+                "category_id": str(ldata.get("category_id", category_id)),
+                "default_language": ldata.get("language", "en"),
+                "default_audio_language": ldata.get("language", "en"),
+                "srt_path": srt_path,
+                "playlist_name": playlist_name,
+                "contains_synthetic_media": contains_synthetic_media,
+                "has_paid_product_placement": False,
+                "recording_date": recording_date,
                 "is_standard": True,
             }
         except Exception:
@@ -156,54 +194,73 @@ def _extract_metadata_for_video(video_path: Path, run_dir: Path) -> Dict[str, An
 
     # 2. Try package.json (trilingual runs)
     pkg_file = run_dir / "package.json"
-    if not title and pkg_file.exists():
+    if pkg_file.exists():
         try:
             pdata = json.loads(pkg_file.read_text(encoding="utf-8"))
-            topic = pdata.get("topic", "")
-            if "_hi" in video_path.stem and "hindi" in pdata:
-                title = pdata["hindi"].get("title")
-                desc = pdata["hindi"].get("description")
-                tags = pdata["hindi"].get("tags", tags)
-            elif "_gu" in video_path.stem and "gujarati" in pdata:
-                title = pdata["gujarati"].get("title")
-                desc = pdata["gujarati"].get("description")
-                tags = pdata["gujarati"].get("tags", tags)
-            elif "english" in pdata:
-                title = pdata["english"].get("title")
-                desc = pdata["english"].get("description")
-                tags = pdata["english"].get("tags", tags)
+            lang_key = "hindi" if lang_code == "hi" else ("gujarati" if lang_code == "gu" else "english")
+            lang_entry = pdata.get(lang_key) or {}
+            if not title:
+                title = lang_entry.get("title")
+            if not desc:
+                raw_desc = lang_entry.get("description", "")
+                raw_ht = lang_entry.get("hashtags", "")
+                desc = f"{raw_desc}\n\n{raw_ht}".strip() if raw_desc else None
+            if lang_entry.get("tags"):
+                tags = lang_entry["tags"]
+            if not pinned_comment:
+                pinned_comment = lang_entry.get("pinned_comment") or pdata.get("pinned_comment")
         except Exception:
             pass
 
     # 3. Try script.json (single runs)
     script_file = run_dir / "script.json"
-    if not title and script_file.exists():
+    if script_file.exists():
         try:
             scdata = json.loads(script_file.read_text(encoding="utf-8"))
-            title = scdata.get("title")
-            desc = scdata.get("description")
-            tags = scdata.get("tags", tags)
+            if not title:
+                title = scdata.get("title")
+            if not desc:
+                desc = scdata.get("description")
+            if scdata.get("tags"):
+                tags = scdata["tags"]
+            if not pinned_comment:
+                pinned_comment = scdata.get("pinned_comment")
+            if scdata.get("category_id"):
+                category_id = str(scdata["category_id"])
         except Exception:
             pass
 
-    # 4. Fallback: Generate clean SEO title
+    # 4. Fallback: Generate clean SEO title (no banned buzzwords)
     if not title:
         if is_standard:
-            title = "The Stoic Resilience Glitch: Masterclass Guide"
-            desc = f"{title}\n\nMaster your discipline, focus, and mindset daily. In-depth masterclass breakdown.\n\nSubscribe for daily growth! #DailyGrowth #Stoicism"
+            title = "Why Discipline Beats Motivation: Daily Guide"
+            desc = (
+                f"{title}\n\n"
+                "Build unshakeable discipline, focus, and mental resilience daily. "
+                "Full educational breakdown.\n\n#DailyGrowth #Stoicism"
+            )
             tags = ["stoicism", "dailygrowth", "mindset", "focus", "discipline"]
         else:
-            clean_name = run_dir.name.replace("run_trilingual_", "").replace("run_", "")
-            lang_tag = "Hindi" if "_hi" in video_path.stem else ("Gujarati" if "_gu" in video_path.stem else "English")
-            title = f"The Stoic Resilience Glitch {lang_tag} #Shorts"
+            lang_tag = "Hindi" if lang_code == "hi" else ("Gujarati" if lang_code == "gu" else "English")
+            title = f"Daily Stoic Discipline Habit ({lang_tag}) #Shorts"
     if not desc:
-        desc = f"{title}\n\nMaster your discipline, focus, and mindset daily. Subscribe for daily growth shorts! #Shorts #DailyGrowth"
+        desc = f"{title}\n\nBuild daily discipline, focus, and calm mindset habits. #Shorts #DailyGrowth"
 
     return {
         "title": title,
         "description": desc,
         "tags": tags,
         "thumbnail_path": thumbnail_path,
+        "pinned_comment": pinned_comment,
+        "category_id": category_id,
+        "default_language": lang_code,
+        "default_audio_language": lang_code,
+        "srt_path": srt_path,
+        "playlist_name": playlist_name,
+        "contains_synthetic_media": contains_synthetic_media,
+        "has_paid_product_placement": False,
+        "recording_date": recording_date,
+        "localizations": localizations,
         "is_standard": is_standard,
     }
 
@@ -426,6 +483,11 @@ def upload_all_pending(watch_mode: bool = False, max_uploads: Optional[int] = No
                 if not (thumb_path.exists() and thumb_path.stat().st_size > 1000):
                     thumb_path = None
 
+            lang_code = item.get("lang") or script.get("default_language") or (
+                "hi" if "_hi" in vpath.stem else ("gu" if "_gu" in vpath.stem else "en")
+            )
+            srt_val = script.get("srt_path")
+            srt_path = Path(srt_val) if (srt_val and Path(srt_val).exists()) else None
             video_type_str = "Standard 16:9 Video" if is_standard else "Short"
             logger.info(f"🚀 [Leftover Upload] Attempting YouTube upload ({video_type_str}): '{title}' ({vpath.name}, {vpath.stat().st_size / 1024 / 1024:.1f} MB)...")
             try:
@@ -437,6 +499,20 @@ def upload_all_pending(watch_mode: bool = False, max_uploads: Optional[int] = No
                     category_id=cat_id,
                     pinned_comment=pinned,
                     thumbnail_path=thumb_path,
+                    default_language=script.get("default_language", lang_code),
+                    default_audio_language=script.get("default_audio_language", lang_code),
+                    made_for_kids=script.get("made_for_kids"),
+                    contains_synthetic_media=script.get("contains_synthetic_media"),
+                    has_paid_product_placement=script.get("has_paid_product_placement"),
+                    license_type=script.get("license_type"),
+                    embeddable=script.get("embeddable"),
+                    public_stats_viewable=script.get("public_stats_viewable"),
+                    publish_at=script.get("publish_at"),
+                    recording_date=script.get("recording_date"),
+                    localizations=script.get("localizations"),
+                    srt_path=srt_path,
+                    playlist_name=script.get("playlist_name"),
+                    is_short=not is_standard,
                 )
                 logger.info(f"🎉 SUCCESS! Uploaded to YouTube: {res.get('video_url')}")
                 uploaded_results.append(res)

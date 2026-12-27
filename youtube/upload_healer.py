@@ -197,11 +197,19 @@ class YouTubeUploadHealer:
 
         # Case A: Metadata Error -> Sanitize and Retry
         if diag["type"] == "METADATA_ERROR":
-            clean_title = re.sub(r"[<>]", "", metadata.get("title", ""))[:85].strip()
-            if not clean_title.endswith("#Shorts"):
-                clean_title += " #Shorts"
-            clean_desc = metadata.get("description", "")[:4000]
-            clean_tags = [re.sub(r"[<>]", "", t) for t in metadata.get("tags", [])][:15]
+            try:
+                from youtube.uploader import sanitize_description, sanitize_tags, sanitize_title
+                clean_title = sanitize_title(metadata.get("title", ""), max_chars=90)
+                clean_desc = sanitize_description(metadata.get("description", ""), max_bytes=4500)
+                clean_tags = sanitize_tags(metadata.get("tags", []), max_total_chars=450)
+            except Exception:
+                clean_title = re.sub(r"[<>]", "", metadata.get("title", ""))[:90].strip()
+                clean_desc = re.sub(r"[<>]", "", metadata.get("description", ""))[:4000]
+                clean_tags = [re.sub(r"[<>]", "", t) for t in metadata.get("tags", [])][:15]
+
+            is_short = metadata.get("is_short")
+            if is_short is True and "#shorts" not in clean_title.lower() and len(clean_title) <= 82:
+                clean_title = f"{clean_title} #Shorts".strip()
 
             corrected_meta = dict(metadata)
             corrected_meta["title"] = clean_title

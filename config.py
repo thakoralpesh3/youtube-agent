@@ -501,3 +501,25 @@ SOCIAL_PLATFORM_SPECS = {
         "ai_label_name": "AI disclosure note",
     },
 }
+
+# ==============================================================================
+# Complete YouTube Studio Upload-Page Defaults (Data API v3)
+# ==============================================================================
+YOUTUBE_DEFAULT_LANGUAGE = os.getenv("YOUTUBE_DEFAULT_LANGUAGE", "en").strip() or "en"
+YOUTUBE_LICENSE = os.getenv("YOUTUBE_LICENSE", "youtube").strip() or "youtube"  # "youtube" or "creativeCommon"
+YOUTUBE_EMBEDDABLE = os.getenv("YOUTUBE_EMBEDDABLE", "true").lower() in ("1", "true", "yes")
+YOUTUBE_PUBLIC_STATS_VIEWABLE = os.getenv("YOUTUBE_PUBLIC_STATS_VIEWABLE", "true").lower() in ("1", "true", "yes")
+YOUTUBE_MADE_FOR_KIDS = os.getenv("YOUTUBE_MADE_FOR_KIDS", "false").lower() in ("1", "true", "yes")
+YOUTUBE_HAS_PAID_PRODUCT_PLACEMENT = os.getenv("YOUTUBE_HAS_PAID_PRODUCT_PLACEMENT", "false").lower() in ("1", "true", "yes")
+YOUTUBE_CONTAINS_SYNTHETIC_MEDIA = os.getenv("YOUTUBE_CONTAINS_SYNTHETIC_MEDIA", "false").lower() in ("1", "true", "yes")
+YOUTUBE_NOTIFY_SUBSCRIBERS = os.getenv("YOUTUBE_NOTIFY_SUBSCRIBERS", "true").lower() in ("1", "true", "yes")
+YOUTUBE_UPLOAD_CAPTIONS = os.getenv("YOUTUBE_UPLOAD_CAPTIONS", "true").lower() in ("1", "true", "yes")
+YOUTUBE_AUTO_PLAYLIST = os.getenv("YOUTUBE_AUTO_PLAYLIST", "true").lower() in ("1", "true", "yes")
+YOUTUBE_RECORDING_LOCATION = os.getenv("YOUTUBE_RECORDING_LOCATION", "").strip()
+YOUTUBE_PLAYLIST_NAMES = {
+    "shorts_en": os.getenv("YOUTUBE_PLAYLIST_SHORTS_EN", "Daily Growth — English Shorts"),
+    "shorts_hi": os.getenv("YOUTUBE_PLAYLIST_SHORTS_HI", "Daily Growth — Hindi Shorts"),
+    "shorts_gu": os.getenv("YOUTUBE_PLAYLIST_SHORTS_GU", "Daily Growth — Gujarati Shorts"),
+    "long": os.getenv("YOUTUBE_PLAYLIST_LONG", "Daily Growth — Mindset & Science Masterclasses"),
+}
+

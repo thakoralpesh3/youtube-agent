@@ -80,9 +80,25 @@ def _run_localized_single_short(agent, lang_code: str, topic: str, dry_run: bool
             "description": f"{lang_pkg.description}\n\n{lang_pkg.hashtags}",
             "tags": lang_pkg.tags,
             "category_id": config.DEFAULT_CATEGORY_ID,
+            "default_language": lang_code,
+            "default_audio_language": lang_code,
+            "made_for_kids": bool(getattr(config, "YOUTUBE_MADE_FOR_KIDS", False)),
+            "contains_synthetic_media": bool(getattr(config, "YOUTUBE_CONTAINS_SYNTHETIC_MEDIA", False)),
+            "has_paid_product_placement": bool(getattr(config, "YOUTUBE_HAS_PAID_PRODUCT_PLACEMENT", False)),
+            "license_type": str(getattr(config, "YOUTUBE_LICENSE", "youtube")),
+            "embeddable": bool(getattr(config, "YOUTUBE_EMBEDDABLE", True)),
+            "public_stats_viewable": bool(getattr(config, "YOUTUBE_PUBLIC_STATS_VIEWABLE", True)),
+            "is_short": True,
         }
         if pinned:
             upload_kwargs["pinned_comment"] = pinned
+        try:
+            from agent import _build_combined_srt
+            srt_file = _build_combined_srt(audios, run_dir / f"captions_{lang_code}.srt")
+            if srt_file:
+                upload_kwargs["srt_path"] = srt_file
+        except Exception:
+            pass
         upload_result = agent.uploader.upload_video(**upload_kwargs)
 
     summary = {

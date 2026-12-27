@@ -320,6 +320,140 @@ def _build_ai_disclosure_metadata(
     }
 
 
+def _parse_srt_timestamp_sec(ts: str) -> float:
+    """Parses SRT timestamp 'HH:MM:SS,mmm' to seconds."""
+    m = re.match(r"(\d+):(\d+):(\d+)[,.](\d+)", (ts or "").strip())
+    if not m:
+        return 0.0
+    h, mi, s, ms = (int(x) for x in m.groups())
+    return h * 3600.0 + mi * 60.0 + s + ms / 1000.0
+
+
+def _format_srt_timestamp(seconds: float) -> str:
+    """Formats seconds into SRT timestamp 'HH:MM:SS,mmm'."""
+    seconds = max(0.0, float(seconds))
+    total_ms = int(round(seconds * 1000.0))
+    ms = total_ms % 1000
+    total_s = total_ms // 1000
+    s = total_s % 60
+    total_m = total_s // 60
+    mi = total_m % 60
+    h = total_m // 60
+    return f"{h:02d}:{mi:02d}:{s:02d},{ms:03d}"
+
+
+def _build_combined_srt(scene_audios: List[Dict[str, Any]], output_srt: Path) -> Optional[Path]:
+    """
+    Merges per-scene SRT files (with cumulative offsets) into one synchronized SRT track
+    ready for YouTube Data API v3 `captions.insert`.
+    """
+    if not scene_audios:
+        return None
+    out_blocks: List[str] = []
+    cue_idx = 1
+    offset = 0.0
+
+    for sc in scene_audios:
+        dur = max(0.0, float(sc.get("duration") or sc.get("estimated_duration_sec") or 0.0))
+        srt_val = sc.get("subtitle_path") or sc.get("srt_path")
+        text_fallback = (sc.get("narration") or sc.get("text") or "").strip()
+        parsed_any = False
+
+        if srt_val:
+            srt_file = Path(srt_val)
+            if srt_file.exists() and srt_file.stat().st_size > 0:
+                try:
+                    raw = srt_file.read_text(encoding="utf-8", errors="ignore")
+                    blocks = re.split(r"\r?\n\r?\n+", raw.strip())
+                    for blk in blocks:
+                        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+                        if len(lines) < 2:
+                            continue
+                        ts_line_idx = 1 if "-->" in lines[1] else (0 if "-->" in lines[0] else -1)
+                        if ts_line_idx < 0:
+                            continue
+                        parts = lines[ts_line_idx].split("-->")
+                        if len(parts) != 2:
+                            continue
+                        start_s = _parse_srt_timestamp_sec(parts[0]) + offset
+                        end_s = _parse_srt_timestamp_sec(parts[1]) + offset
+                        if end_s <= start_s:
+                            end_s = start_s + 0.5
+                        body = "\n".join(lines[ts_line_idx + 1:]).strip()
+                        if not body:
+                            continue
+                        out_blocks.append(
+                            f"{cue_idx}\n{_format_srt_timestamp(start_s)} --> {_format_srt_timestamp(end_s)}\n{body}\n"
+                        )
+                        cue_idx += 1
+                        parsed_any = True
+                except Exception:
+                    parsed_any = False
+
+        if not parsed_any and text_fallback and dur > 0:
+            out_blocks.append(
+                f"{cue_idx}\n{_format_srt_timestamp(offset)} --> {_format_srt_timestamp(offset + dur)}\n{text_fallback}\n"
+            )
+            cue_idx += 1
+
+        offset += dur
+
+    if not out_blocks:
+        return None
+    try:
+        output_srt = Path(output_srt)
+        output_srt.parent.mkdir(parents=True, exist_ok=True)
+        output_srt.write_text("\n".join(out_blocks), encoding="utf-8")
+        return output_srt
+    except Exception as e:
+        logger.debug(f"Could not write combined SRT '{output_srt}': {e}")
+        return None
+
+
+def _build_youtube_upload_extras(
+    upload_fn: Any,
+    *,
+    lang: str = "en",
+    is_short: bool = True,
+    ai_disclosure: Optional[Dict[str, Any]] = None,
+    srt_path: Optional[Path] = None,
+    pinned_comment: Optional[str] = None,
+    playlist_name: Optional[str] = None,
+    recording_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Builds optional full-detail YouTube Studio upload-page kwargs guarded by _supports_kwarg."""
+    extras: Dict[str, Any] = {}
+    requires_synth = bool((ai_disclosure or {}).get("requires_youtube_disclosure", False))
+    try:
+        from youtube.uploader import resolve_default_playlist_name
+        eff_playlist = playlist_name or resolve_default_playlist_name(lang, is_short=is_short)
+    except Exception:
+        eff_playlist = playlist_name or ("Daily Growth — Shorts" if is_short else "Daily Growth — Masterclasses")
+
+    candidates: Dict[str, Any] = {
+        "pinned_comment": pinned_comment,
+        "default_language": lang,
+        "default_audio_language": lang,
+        "made_for_kids": bool(getattr(config, "YOUTUBE_MADE_FOR_KIDS", False)),
+        "contains_synthetic_media": requires_synth or bool(getattr(config, "YOUTUBE_CONTAINS_SYNTHETIC_MEDIA", False)),
+        "has_paid_product_placement": bool(getattr(config, "YOUTUBE_HAS_PAID_PRODUCT_PLACEMENT", False)),
+        "license_type": str(getattr(config, "YOUTUBE_LICENSE", "youtube")),
+        "embeddable": bool(getattr(config, "YOUTUBE_EMBEDDABLE", True)),
+        "public_stats_viewable": bool(getattr(config, "YOUTUBE_PUBLIC_STATS_VIEWABLE", True)),
+        "notify_subscribers": bool(getattr(config, "YOUTUBE_NOTIFY_SUBSCRIBERS", True)),
+        "recording_date": recording_date,
+        "srt_path": srt_path if (srt_path and Path(srt_path).exists()) else None,
+        "playlist_name": eff_playlist if bool(getattr(config, "YOUTUBE_AUTO_PLAYLIST", True)) else None,
+        "is_short": is_short,
+    }
+    for k, v in candidates.items():
+        if v is None:
+            continue
+        if _supports_kwarg(upload_fn, k):
+            extras[k] = v
+    return extras
+
+
 def _record_feedback_safe(
     video_id: Optional[str],
     title: str,
@@ -616,6 +750,7 @@ class YouTubeAgent:
             report(90, "Uploading standard 16:9 video + custom thumbnail to YouTube...", 6)
             logger.info(f"📤 Uploading standard video to YouTube: '{script.title}'...")
             try:
+                long_srt_path = _build_combined_srt(audios, run_dir / "captions_long.srt")
                 upload_kwargs: Dict[str, Any] = {
                     "video_path": final_video_path,
                     "title": script.title,
@@ -624,8 +759,16 @@ class YouTubeAgent:
                     "category_id": script.category_id,
                     "thumbnail_path": thumbnail_path,
                 }
-                if _supports_kwarg(self.uploader.upload_video, "pinned_comment"):
-                    upload_kwargs["pinned_comment"] = script.pinned_comment
+                upload_kwargs.update(
+                    _build_youtube_upload_extras(
+                        self.uploader.upload_video,
+                        lang="en",
+                        is_short=False,
+                        ai_disclosure=ai_disclosure,
+                        srt_path=long_srt_path,
+                        pinned_comment=script.pinned_comment,
+                    )
+                )
                 upload_result = self.uploader.upload_video(**upload_kwargs)
                 logger.info(f"🎉 Standard Video Live on YouTube: {upload_result['video_url']}")
                 report(100, f"Standard Video Uploaded! URL: {upload_result['video_url']}", 6)
@@ -894,6 +1037,7 @@ class YouTubeAgent:
             report(88, "Uploading video directly to YouTube channel...", 5)
             logger.info("📤 [Step 5/5] Uploading video to YouTube channel...")
             try:
+                short_srt_path = _build_combined_srt(scene_audios, run_dir / "captions_en.srt")
                 upload_kwargs: Dict[str, Any] = {
                     "video_path": final_video_path,
                     "title": script.title,
@@ -901,8 +1045,19 @@ class YouTubeAgent:
                     "tags": script.tags,
                     "category_id": script.category_id,
                 }
-                if _supports_kwarg(self.uploader.upload_video, "pinned_comment"):
-                    upload_kwargs["pinned_comment"] = script.pinned_comment
+                upload_kwargs.update(
+                    _build_youtube_upload_extras(
+                        self.uploader.upload_video,
+                        lang="en",
+                        is_short=True,
+                        ai_disclosure=_build_ai_disclosure_metadata(
+                            uses_photorealistic_ai=bool(getattr(config, "USES_PHOTOREALISTIC_AI", False)),
+                            uses_ai_music=bool(getattr(config, "USES_AI_MUSIC", False)),
+                        ),
+                        srt_path=short_srt_path,
+                        pinned_comment=script.pinned_comment,
+                    )
+                )
                 upload_result = self.uploader.upload_video(**upload_kwargs)
                 logger.info(f"🎉 Video live at: {upload_result['video_url']}")
                 report(100, f"Uploaded! URL: {upload_result['video_url']}", 5)
@@ -1247,6 +1402,14 @@ class YouTubeAgent:
                 if has_valid_auth:
                     try:
                         pin_text = getattr(lang_pkg, "pinned_comment", None) or getattr(package, "pinned_comment", None)
+                        lang_srt = _build_combined_srt(
+                            audios.get(lang_code, []) if isinstance(audios, dict) else [],
+                            run_dir / f"captions_{lang_code}.srt",
+                        )
+                        if not lang_srt:
+                            existing_srt = run_dir / f"captions_{lang_code}.srt"
+                            if existing_srt.exists() and existing_srt.stat().st_size > 0:
+                                lang_srt = existing_srt
                         upload_kwargs: Dict[str, Any] = {
                             "video_path": vid_path,
                             "title": lang_pkg.title,
@@ -1254,8 +1417,16 @@ class YouTubeAgent:
                             "tags": lang_pkg.tags,
                             "category_id": config.DEFAULT_CATEGORY_ID,
                         }
-                        if uploader_accepts_pin and pin_text:
-                            upload_kwargs["pinned_comment"] = pin_text
+                        upload_kwargs.update(
+                            _build_youtube_upload_extras(
+                                self.uploader.upload_video,
+                                lang=lang_code,
+                                is_short=True,
+                                ai_disclosure=ai_disclosure,
+                                srt_path=lang_srt,
+                                pinned_comment=pin_text if uploader_accepts_pin else None,
+                            )
+                        )
                         res = self.uploader.upload_video(**upload_kwargs)
                         upload_results[lang_code] = res
                         logger.info(f"🎉 [YOUTUBE {lang_name.upper()} LIVE]: {res['video_url']}")
