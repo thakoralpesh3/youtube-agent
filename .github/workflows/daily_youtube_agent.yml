@@ -160,7 +160,7 @@ jobs:
           python3 agent.py "${CMD_ARGS[@]}"
 
       - name: Sweep & Auto-Upload Any Leftover Videos
-        if: steps.deduplicate.outputs.skip != 'true' && (success() || failure())
+        if: steps.deduplicate.outputs.skip != 'true' && github.event.inputs.dry_run != 'true' && (success() || failure())
         env:
           NON_INTERACTIVE: "1"
         run: |

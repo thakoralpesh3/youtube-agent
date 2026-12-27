@@ -758,6 +758,10 @@ class YouTubeUploader:
             logger.info(f"📂 Added video {video_id} to playlist {target_id}")
             return target_id
         except Exception as e:
+            err_s = str(e)
+            if "alreadyexists" in err_s.lower() or "409" in err_s:
+                logger.info(f"📂 Video {video_id} is already in playlist {target_id}")
+                return target_id
             logger.warning(f"⚠️ Could not add video {video_id} to playlist {target_id}: {e}")
             return None
 

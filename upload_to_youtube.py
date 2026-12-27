@@ -162,8 +162,12 @@ def _extract_metadata_for_video(video_path: Path, run_dir: Path) -> Dict[str, An
                     "is_standard": True,
                 }
             topic = sdata.get("topic", "")
-            title = sdata.get("details", {}).get("titles", {}).get(lang_code) or sdata.get("title")
-            if not desc and topic:
+            details_title = sdata.get("details", {}).get("titles", {}).get(lang_code)
+            if details_title:
+                title = details_title
+            elif lang_code == "en":
+                title = sdata.get("title")
+            if not desc and topic and lang_code == "en":
                 desc = f"{topic}\n\nBuild daily discipline and clarity with Daily Growth. #Shorts #DailyGrowth"
         except Exception:
             pass
@@ -192,19 +196,19 @@ def _extract_metadata_for_video(video_path: Path, run_dir: Path) -> Dict[str, An
         except Exception:
             pass
 
-    # 2. Try package.json (trilingual runs)
+    # 2. Try package.json (trilingual runs) — authoritative localized titles/descriptions/tags
     pkg_file = run_dir / "package.json"
     if pkg_file.exists():
         try:
             pdata = json.loads(pkg_file.read_text(encoding="utf-8"))
             lang_key = "hindi" if lang_code == "hi" else ("gujarati" if lang_code == "gu" else "english")
             lang_entry = pdata.get(lang_key) or {}
-            if not title:
-                title = lang_entry.get("title")
-            if not desc:
-                raw_desc = lang_entry.get("description", "")
+            if lang_entry.get("title"):
+                title = lang_entry["title"]
+            if lang_entry.get("description"):
+                raw_desc = lang_entry["description"]
                 raw_ht = lang_entry.get("hashtags", "")
-                desc = f"{raw_desc}\n\n{raw_ht}".strip() if raw_desc else None
+                desc = f"{raw_desc}\n\n{raw_ht}".strip()
             if lang_entry.get("tags"):
                 tags = lang_entry["tags"]
             if not pinned_comment:
