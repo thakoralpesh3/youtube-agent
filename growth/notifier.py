@@ -250,5 +250,21 @@ class DesktopNotifier:
         except Exception as e:
             logger.warning(f"Could not dispatch WhatsApp alert: {e}")
 
+        # 3. Telegram notification (when TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are set)
+        try:
+            if getattr(config, "TELEGRAM_BOT_TOKEN", "") and getattr(config, "TELEGRAM_CHAT_ID", ""):
+                from syndication.telegram_bot import send_telegram_alert
+                detail_lines = ""
+                if isinstance(details, dict) and details:
+                    detail_lines = "\n" + "\n".join(f"- {k}: `{v}`" for k, v in list(details.items())[:5])
+                tg_msg = (
+                    f"*{agent_name} Failed*\n"
+                    f"Step: `{failure_step}`\n"
+                    f"Error: `{str(error_message)[:300]}`{detail_lines}"
+                )
+                send_telegram_alert(tg_msg)
+        except Exception as e:
+            logger.warning(f"Could not dispatch Telegram alert: {e}")
+
 
 notifier = DesktopNotifier()

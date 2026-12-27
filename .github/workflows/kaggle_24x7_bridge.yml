@@ -28,16 +28,20 @@ jobs:
         run: pip install -q kaggle
 
       - name: Validate Kaggle Secrets
+        id: check_secrets
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
         run: |
           if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
-            echo "ERROR: Set KAGGLE_USERNAME and KAGGLE_KEY in GitHub Repository Secrets."
-            exit 1
+            echo "::notice::Kaggle bridge skipped — KAGGLE_USERNAME and KAGGLE_KEY are not set in GitHub Repository Secrets."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Push & Verify Kaggle Notebook Execution
+        if: steps.check_secrets.outputs.configured == 'true'
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}

@@ -336,6 +336,9 @@ class ImageGenerator:
                     logger.warning(f"Could not initialize GenAI client for images: {e}")
 
         self.client = self.clients[0] if self.clients else None
+        self._imagen_unsupported = False
+        self._pollinations_disabled = False
+        self._disabled_image_models: set = set()
 
     def _get_ordered_clients(self) -> List[object]:
         """Returns initialized clients starting at the current rotation index."""
@@ -349,6 +352,33 @@ class ImageGenerator:
             self._client_idx = (self._client_idx + 1) % len(self.clients)
             self.client = self.clients[self._client_idx]
 
+    def _save_and_audit_image_bytes(
+        self,
+        image_bytes: bytes,
+        output_path: Path,
+        target_w: int,
+        target_h: int,
+        active_client: object,
+        ordered_clients: List[object],
+        label: str,
+    ) -> bool:
+        image = Image.open(io.BytesIO(image_bytes))
+        ok, reason = check_image_quality(image)
+        if not ok:
+            logger.warning(f"{label} output rejected by quality check ({reason}).")
+            return False
+
+        image = fit_image_to_aspect(image, target_w, target_h)
+        image.save(output_path, "JPEG", quality=94)
+
+        if not ImageSafetyScanner.audit_image(
+            output_path, client=active_client, clients=ordered_clients
+        ):
+            logger.warning(f"🚨 Discarding {label} visual for {output_path.name} (safety audit did not pass).")
+            output_path.unlink(missing_ok=True)
+            return False
+        return True
+
     def _generate_with_gemini_imagen(
         self,
         prompt: str,
@@ -358,8 +388,9 @@ class ImageGenerator:
         height: Optional[int] = None,
     ) -> bool:
         """
-        Attempts to generate image using Gemini Imagen 3 API with strictest safety filtering
-        and automatic multi-key rotation on quota/error failover.
+        Generates an image using the Gemini Developer API (`generate_content` with
+        `response_modalities=['IMAGE']` on modern Nano Banana / Gemini Flash Image models),
+        then falls back to deprecated `generate_images` only when supported.
         """
         ordered_clients = self._get_ordered_clients()
         if not ordered_clients or types is None:
@@ -367,12 +398,66 @@ class ImageGenerator:
 
         target_w = width or (1920 if aspect_ratio == "16:9" else config.VIDEO_WIDTH)
         target_h = height or (1080 if aspect_ratio == "16:9" else config.VIDEO_HEIGHT)
-        enhanced_prompt = build_visual_prompt(prompt, aspect_ratio=aspect_ratio, engine="imagen")
+        ar = "16:9" if aspect_ratio == "16:9" else "9:16"
+        enhanced_prompt = build_visual_prompt(prompt, aspect_ratio=ar, engine="imagen")
+
+        # 1. Modern Gemini Developer API path (generate_content with IMAGE modality)
+        image_models = []
+        custom_img_model = str(getattr(config, "GEMINI_IMAGE_MODEL", "") or "").strip()
+        if custom_img_model:
+            image_models.append(custom_img_model)
+        for m in ("gemini-nano-banana-3", "gemini-2.5-flash-image"):
+            if m not in image_models:
+                image_models.append(m)
+
+        for img_model in image_models:
+            if img_model in self._disabled_image_models:
+                continue
+            for attempt_idx, active_client in enumerate(ordered_clients):
+                try:
+                    logger.info(
+                        f"Generating image via Gemini {img_model} ({ar}, key #{attempt_idx + 1}/{len(ordered_clients)}): "
+                        f"{prompt[:60]}..."
+                    )
+                    cfg_kwargs = {"response_modalities": ["IMAGE"]}
+                    if hasattr(types, "ImageConfig"):
+                        cfg_kwargs["image_config"] = types.ImageConfig(aspect_ratio=ar)
+                    resp = active_client.models.generate_content(
+                        model=img_model,
+                        contents=[f"{enhanced_prompt}. Aspect ratio {ar}."],
+                        config=types.GenerateContentConfig(**cfg_kwargs),
+                    )
+                    for cand in getattr(resp, "candidates", None) or []:
+                        content = getattr(cand, "content", None)
+                        for part in getattr(content, "parts", None) or []:
+                            inline = getattr(part, "inline_data", None)
+                            raw_bytes = getattr(inline, "data", None) if inline is not None else None
+                            if raw_bytes:
+                                if isinstance(raw_bytes, str):
+                                    import base64
+                                    raw_bytes = base64.b64decode(raw_bytes)
+                                if self._save_and_audit_image_bytes(
+                                    raw_bytes, output_path, target_w, target_h, active_client, ordered_clients, img_model
+                                ):
+                                    return True
+                except Exception as e:
+                    err_s = str(e)
+                    err_l = err_s.lower()
+                    logger.warning(f"Gemini image model {img_model} failed on key #{attempt_idx + 1} ({err_s[:180]}).")
+                    if "404" in err_l or "not found" in err_l or "not supported" in err_l:
+                        self._disabled_image_models.add(img_model)
+                        break
+                    self._rotate_client()
+                    continue
+
+        # 2. Legacy Imagen 3 path (skipped immediately once Developer API mode rejects it)
+        if self._imagen_unsupported:
+            return False
 
         for attempt_idx, active_client in enumerate(ordered_clients):
             try:
                 logger.info(
-                    f"Generating image via Gemini Imagen 3 ({aspect_ratio}, key #{attempt_idx + 1}/{len(ordered_clients)}): "
+                    f"Generating image via Gemini Imagen 3 ({ar}, key #{attempt_idx + 1}/{len(ordered_clients)}): "
                     f"{prompt[:60]}..."
                 )
                 result = active_client.models.generate_images(
@@ -380,7 +465,7 @@ class ImageGenerator:
                     prompt=enhanced_prompt,
                     config=types.GenerateImagesConfig(
                         number_of_images=1,
-                        aspect_ratio="16:9" if aspect_ratio == "16:9" else "9:16",
+                        aspect_ratio=ar,
                         person_generation="ALLOW_ADULT",
                         safety_filter_level="BLOCK_LOW_AND_ABOVE",
                     ),
@@ -388,26 +473,20 @@ class ImageGenerator:
 
                 if result and getattr(result, "generated_images", None):
                     image_bytes = result.generated_images[0].image.image_bytes
-                    image = Image.open(io.BytesIO(image_bytes))
-                    ok, reason = check_image_quality(image)
-                    if not ok:
-                        logger.warning(f"Imagen 3 output rejected by quality check ({reason}).")
-                        continue
-
-                    image = fit_image_to_aspect(image, target_w, target_h)
-                    image.save(output_path, "JPEG", quality=94)
-
-                    if not ImageSafetyScanner.audit_image(
-                        output_path, client=active_client, clients=ordered_clients
+                    if self._save_and_audit_image_bytes(
+                        image_bytes, output_path, target_w, target_h, active_client, ordered_clients, "Imagen 3"
                     ):
-                        logger.warning(f"🚨 Discarding Imagen 3 visual for {output_path.name} (safety audit did not pass).")
-                        output_path.unlink(missing_ok=True)
-                        return False
-
-                    return True
+                        return True
             except Exception as e:
+                err_str = str(e)
+                if "only supported in gemini enterprise" in err_str.lower() or "not in gemini developer api" in err_str.lower():
+                    logger.warning(
+                        "Legacy generate_images is unsupported in Gemini Developer API mode; skipping for remainder of run."
+                    )
+                    self._imagen_unsupported = True
+                    return False
                 logger.warning(
-                    f"Gemini Imagen generation failed on key #{attempt_idx + 1} ({e})."
+                    f"Gemini Imagen generation failed on key #{attempt_idx + 1} ({err_str[:180]})."
                 )
                 self._rotate_client()
                 continue
@@ -426,6 +505,8 @@ class ImageGenerator:
         Tries Pollinations AI with context-aware stylized prompts, strict negative prompts,
         exponential backoff on 429/5xx, aspect-preserving crop, quality check, and fail-closed safety audit.
         """
+        if self._pollinations_disabled:
+            return False
         if requests is None:
             logger.debug("requests library unavailable — skipping Pollinations.")
             return False
@@ -490,6 +571,8 @@ class ImageGenerator:
                         continue
                 else:
                     logger.warning(f"Pollinations non-retryable HTTP {response.status_code}; aborting.")
+                    if response.status_code in (401, 402, 403):
+                        self._pollinations_disabled = True
                     return False
             except Exception as e:
                 logger.debug(f"Pollinations attempt {attempt} error: {e}")
