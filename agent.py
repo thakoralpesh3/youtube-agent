@@ -1,11 +1,14 @@
 import argparse
 import datetime
+import hashlib
+import inspect
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Callable, Dict, Any
+from typing import Optional, Callable, Dict, Any, List
 
 import subprocess
 import config
@@ -27,6 +30,330 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)],
 )
 logger = logging.getLogger("YouTubeAgent")
+
+_MUSIC_ROTATION_COUNTER = 0
+
+
+def _supports_kwarg(func: Any, kwarg_name: str) -> bool:
+    """Checks whether a callable accepts a keyword argument (explicitly or via **kwargs)."""
+    try:
+        sig = inspect.signature(func)
+        if kwarg_name in sig.parameters:
+            return True
+        return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    except Exception:
+        return False
+
+
+def _strip_shorts_hashtags(text: Optional[str]) -> str:
+    """Strips #Shorts/#shorts and trailing hashtags cleanly for 16:9 long-form topic parity."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"#\S+", " ", str(text))
+    cleaned = re.sub(r"\bshorts?\b", "", cleaned, flags=re.IGNORECASE) if "#short" in str(text).lower() else cleaned
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -|:,.")
+    return cleaned
+
+
+def _format_timestamp(seconds: float) -> str:
+    """Formats seconds as MM:SS (or H:MM:SS if >= 1 hour) for YouTube chapters."""
+    total_sec = max(0, int(round(seconds)))
+    hours, rem = divmod(total_sec, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _derive_chapter_label(scene: Dict[str, Any], index: int) -> str:
+    """Extracts a concise, keyword-rich YouTube chapter label from a scene dict."""
+    for key in ("chapter_title", "heading", "title", "scene_title", "label", "badge_text"):
+        val = str(scene.get(key) or "").strip()
+        if val:
+            cleaned = re.sub(r"\s+", " ", val).strip(" -|:")
+            if cleaned:
+                return cleaned[:60]
+
+    narration = str(scene.get("narration") or "").strip()
+    if narration:
+        first_clause = re.split(r"[.!?।\n]+", narration)[0].strip()
+        words = first_clause.split()
+        label = " ".join(words[:7]).strip(" -|:,.")
+        if label:
+            return label[0].upper() + label[1:60]
+
+    return f"Part {index + 1}"
+
+
+def _recompute_chapters_description(
+    description: str,
+    scene_audios: List[Dict[str, Any]],
+    scenes: List[Dict[str, Any]],
+    min_chapter_sec: float = 10.0,
+) -> str:
+    """
+    Recomputes YouTube chapters from actual synthesized audio durations to prevent MP4 drift.
+    Enforces YouTube rules:
+      - First chapter starts at 00:00
+      - Minimum 3 chapters
+      - Each chapter is >= 10 seconds in strictly ascending order
+    Replaces any existing timestamp block in `description` or appends a `Chapters:` section.
+    If fewer than 3 valid >=10s chapters can be formed, returns `description` unchanged.
+    """
+    base_desc = (description or "").rstrip()
+    count = max(len(scene_audios or []), len(scenes or []))
+    if count < 3:
+        return base_desc
+
+    raw_entries: List[Dict[str, Any]] = []
+    elapsed = 0.0
+    for i in range(count):
+        aud = scene_audios[i] if i < len(scene_audios or []) and isinstance(scene_audios[i], dict) else {}
+        sc = scenes[i] if i < len(scenes or []) and isinstance(scenes[i], dict) else {}
+        dur = aud.get("duration")
+        if dur is None:
+            dur = aud.get("duration_sec")
+        if dur is None:
+            dur = sc.get("estimated_duration_sec")
+        try:
+            dur_f = max(0.0, float(dur or 0.0))
+        except Exception:
+            dur_f = 0.0
+        merged_scene = {**sc, **{k: v for k, v in aud.items() if k not in ("narration",) or v}}
+        raw_entries.append({
+            "start": elapsed,
+            "duration": dur_f,
+            "label": _derive_chapter_label(merged_scene, i),
+        })
+        elapsed += dur_f
+
+    if elapsed < min_chapter_sec * 3:
+        return base_desc
+
+    # Merge short consecutive scenes so every chapter lasts >= min_chapter_sec
+    chapters: List[Dict[str, Any]] = []
+    for entry in raw_entries:
+        if not chapters:
+            chapters.append({"start": 0.0, "duration": entry["duration"], "label": entry["label"]})
+        elif chapters[-1]["duration"] < min_chapter_sec:
+            chapters[-1]["duration"] += entry["duration"]
+        else:
+            chapters.append({"start": entry["start"], "duration": entry["duration"], "label": entry["label"]})
+
+    # If the trailing chapter is shorter than min_chapter_sec, merge it into the previous one
+    if len(chapters) >= 2 and chapters[-1]["duration"] < min_chapter_sec:
+        chapters[-2]["duration"] += chapters[-1]["duration"]
+        chapters.pop()
+
+    # Enforce strict YouTube validity: >=3 chapters, starts at 00:00, >=10s ascending
+    if len(chapters) < 3 or chapters[0]["start"] != 0.0:
+        return base_desc
+    for idx in range(len(chapters)):
+        if chapters[idx]["duration"] < min_chapter_sec:
+            return base_desc
+        if idx > 0 and int(round(chapters[idx]["start"])) - int(round(chapters[idx - 1]["start"])) < int(min_chapter_sec):
+            return base_desc
+
+    chapter_lines = [f"{_format_timestamp(c['start'])} {c['label']}" for c in chapters]
+    chapter_block = "Chapters:\n" + "\n".join(chapter_lines)
+
+    # Strip an existing Chapters header + timestamp lines block cleanly
+    ts_line_re = re.compile(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}\s+.+$")
+    lines = base_desc.splitlines()
+    out_lines: List[str] = []
+    i = 0
+    replaced = False
+    while i < len(lines):
+        line = lines[i]
+        is_header = re.match(r"^\s*(?:chapters?|timestamps?)\s*:?\s*$", line, flags=re.IGNORECASE)
+        if is_header or ts_line_re.match(line):
+            j = i + 1
+            ts_count = 1 if ts_line_re.match(line) else 0
+            while j < len(lines) and (ts_line_re.match(lines[j]) or (not lines[j].strip() and ts_count == 0)):
+                if ts_line_re.match(lines[j]):
+                    ts_count += 1
+                j += 1
+            if ts_count >= 1:
+                if not replaced:
+                    out_lines.append(chapter_block)
+                    replaced = True
+                i = j
+                continue
+        out_lines.append(line)
+        i += 1
+
+    if replaced:
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+    if not base_desc:
+        return chapter_block
+    return f"{base_desc}\n\n{chapter_block}"
+
+
+def _align_scene_visuals(
+    scene_audio_list: List[Dict[str, Any]],
+    image_paths: List[Any],
+    lang_code: str = "en",
+) -> List[Dict[str, Any]]:
+    """Safely binds image paths to scene audio dicts even if counts differ across languages."""
+    if not image_paths:
+        logger.warning(f"⚠️ [{lang_code.upper()}] No generated visual scenes available; leaving image_path unset.")
+        return scene_audio_list
+    if len(scene_audio_list) != len(image_paths):
+        logger.warning(
+            f"⚠️ [{lang_code.upper()}] Visual/audio count mismatch "
+            f"(audios={len(scene_audio_list)}, images={len(image_paths)}). Aligning safely."
+        )
+    for i, sc in enumerate(scene_audio_list):
+        sc["image_path"] = image_paths[i % len(image_paths)]
+    return scene_audio_list
+
+
+def _check_shorts_duration_gate(
+    scene_audio_list: List[Dict[str, Any]],
+    lang_code: str = "en",
+    max_safe_sec: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Validates total synthesized Shorts duration against the 2026 <=58s safety cap
+    (Shorts >60s with a Content ID claim are globally blocked & unmonetizable).
+    """
+    limit = float(max_safe_sec if max_safe_sec is not None else getattr(config, "SHORTS_MAX_SAFE_DURATION_SEC", 58.0))
+    total = 0.0
+    for sc in scene_audio_list or []:
+        if isinstance(sc, dict):
+            val = sc.get("duration")
+            if val is None:
+                val = sc.get("duration_sec")
+            try:
+                total += max(0.0, float(val or 0.0))
+            except Exception:
+                pass
+    total = round(total, 2)
+    over_limit = total > limit
+    if over_limit:
+        logger.warning(
+            f"⚠️ [{lang_code.upper()}] Short duration {total:.1f}s exceeds safe cap {limit:.0f}s! "
+            "In 2026, Shorts >60s with any Content ID claim are globally blocked."
+        )
+    return {"total_duration_sec": total, "max_safe_sec": limit, "over_limit": over_limit}
+
+
+def _select_background_music(seed_key: Optional[str] = None) -> Optional[Path]:
+    """Rotates deterministically across available background music tracks instead of always picking [0]."""
+    global _MUSIC_ROTATION_COUNTER
+    music_dir = getattr(config, "MUSIC_DIR", None)
+    if not music_dir or not Path(music_dir).exists():
+        return None
+    music_files = sorted(
+        list(Path(music_dir).glob("*.mp3")) + list(Path(music_dir).glob("*.wav")),
+        key=lambda p: p.name.lower(),
+    )
+    if not music_files:
+        return None
+    if len(music_files) == 1:
+        return music_files[0]
+    if seed_key:
+        digest = int(hashlib.sha256(str(seed_key).encode("utf-8")).hexdigest(), 16)
+        idx = digest % len(music_files)
+    else:
+        idx = _MUSIC_ROTATION_COUNTER % len(music_files)
+        _MUSIC_ROTATION_COUNTER += 1
+    return music_files[idx]
+
+
+def _detect_sfx_cues() -> Dict[str, Path]:
+    """Detects optional SFX audio cues under assets/sfx/ cleanly."""
+    sfx_dir = getattr(config, "SFX_DIR", Path(config.BASE_DIR) / "assets" / "sfx")
+    cues: Dict[str, Path] = {}
+    if not sfx_dir or not Path(sfx_dir).exists():
+        return cues
+    for name in ("impact", "whoosh", "riser", "pop"):
+        for ext in (".wav", ".mp3"):
+            cand = Path(sfx_dir) / f"{name}{ext}"
+            if cand.exists():
+                cues[name] = cand
+                break
+    return cues
+
+
+def _build_ab_packaging_safe(base_title: str, hook_style: str = "curiosity") -> Dict[str, Any]:
+    """Builds optional A/B title/thumbnail variants and chooses the highest-scoring option."""
+    try:
+        from generator.ab_tester import build_ab_variants, select_winning_variant
+        variants = build_ab_variants(base_title, hook_style=hook_style)
+        if not variants:
+            return {"variants": [], "selected": None}
+        # Prefer explicit score/predicted_ctr if supplied by upgraded ab_tester; else fallback to selector
+        if any(("score" in v or "predicted_ctr" in v) for v in variants if isinstance(v, dict)):
+            selected = max(
+                variants,
+                key=lambda v: float(v.get("score") if v.get("score") is not None else v.get("predicted_ctr", v.get("ctr", 0.0))),
+            )
+        else:
+            selected = select_winning_variant(variants)
+        return {"variants": variants, "selected": selected}
+    except Exception as e:
+        logger.debug(f"A/B packaging helper skipped: {e}")
+        return {"variants": [], "selected": None}
+
+
+def _build_ai_disclosure_metadata(
+    uses_photorealistic_ai: bool = False,
+    uses_ai_music: bool = False,
+) -> Dict[str, Any]:
+    """Builds 2026 YouTube AI content disclosure metadata."""
+    requires_disclosure = bool(uses_photorealistic_ai or uses_ai_music)
+    note = (
+        getattr(
+            config,
+            "DEFAULT_DISCLOSURE_LINE",
+            "Contains synthetic or AI-assisted media generated for educational storytelling.",
+        )
+        if requires_disclosure
+        else "Stylized educational visuals and narration; no deceptive photorealistic synthetic likeness."
+    )
+    return {
+        "requires_youtube_disclosure": requires_disclosure,
+        "uses_photorealistic_ai": bool(uses_photorealistic_ai),
+        "uses_ai_music": bool(uses_ai_music),
+        "disclosure_note": note,
+    }
+
+
+def _record_feedback_safe(
+    video_id: Optional[str],
+    title: str,
+    topic: str,
+    upload_result: Optional[Dict[str, Any]],
+    content_format: str = "shorts",
+    archetype: Optional[str] = None,
+) -> None:
+    """Records real Studio metrics via analytics_feedback when available; skips dry runs cleanly."""
+    if not video_id or not isinstance(upload_result, dict):
+        return
+    ctr = upload_result.get("ctr_percent")
+    ret = upload_result.get("avg_retention_percent")
+    if ctr is None or ret is None:
+        return
+    try:
+        from growth.analytics_feedback import record_video_metrics
+        metrics_file = Path(config.OUTPUT_DIR) / "analytics_feedback.json"
+        record_video_metrics(
+            metrics_file=metrics_file,
+            video_id=video_id,
+            title=title,
+            topic=topic,
+            views=int(upload_result.get("views") or 0),
+            ctr_percent=float(ctr),
+            avg_retention_percent=float(ret),
+            vvsa_percent=upload_result.get("vvsa_percent"),
+            apv_percent=upload_result.get("apv_percent"),
+            engaged_views=upload_result.get("engaged_views"),
+            content_format=content_format,
+            archetype=archetype,
+        )
+    except Exception as e:
+        logger.debug(f"analytics_feedback recording notice: {e}")
 
 
 def send_desktop_notification(title: str, message: str, icon_path: Optional[str] = None) -> None:
@@ -134,14 +461,21 @@ class YouTubeAgent:
             if progress_callback:
                 progress_callback(pct, msg, step)
 
+        # Strip any leftover #Shorts / hashtags if long-form was triggered from a Short title
+        clean_topic = _strip_shorts_hashtags(topic) if topic else None
+        if topic and clean_topic != topic:
+            logger.info(f"🧹 Cleaned 16:9 long-form topic: '{topic}' -> '{clean_topic}'")
+        topic = clean_topic or topic
+
         if not run_dir:
             timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             run_dir = config.OUTPUT_DIR / f"run_video_{timestamp}"
             run_dir.mkdir(parents=True, exist_ok=True)
 
+        active_model = getattr(self.script_gen, "model_name", None) or self.model_name or config.GEMINI_MODEL
         logger.info("=" * 65)
         logger.info("🎬 [Standard YouTube Video] Starting 16:9 Landscape Video Production...")
-        logger.info(f"   Directory: {run_dir.name} | Topic: {topic or 'Auto-Theme'}")
+        logger.info(f"   Directory: {run_dir.name} | Topic: {topic or 'Auto-Theme'} | Model: {active_model}")
         logger.info("=" * 65)
 
         # 1. Script & Metadata
@@ -152,7 +486,7 @@ class YouTubeAgent:
                 script = LongVideoScript(**json.load(f))
             report(10, f"Resumed standard video script: '{script.title[:40]}...'", 6)
         else:
-            report(5, "Generating 16:9 masterclass video script with Gemini 4 Hydrogen...", 6)
+            report(5, f"Generating 16:9 masterclass video script with {active_model}...", 6)
             script = self.script_gen.generate_long_video_script(topic=topic, callback=lambda m: report(5, m, 6))
             with open(script_file, "w", encoding="utf-8") as f:
                 json.dump(script.model_dump(), f, indent=2)
@@ -161,17 +495,39 @@ class YouTubeAgent:
         logger.info(f"✨ Standard Video Title: {script.title}")
         logger.info(f"📜 Total Chapters/Scenes: {len(script.scenes)}")
 
+        # Build A/B title/thumbnail packaging variants cleanly
+        ab_packaging = _build_ab_packaging_safe(script.title, hook_style="curiosity")
+        selected_variant = ab_packaging.get("selected") or {}
+        selected_variant_style = selected_variant.get("thumbnail_badge") or selected_variant.get("variant_style") or ""
+        if ab_packaging.get("variants"):
+            logger.info(
+                f"🧪 A/B Packaging generated {len(ab_packaging['variants'])} variants; "
+                f"selected={selected_variant.get('variant', 'A')} ('{selected_variant.get('title', script.title)}')"
+            )
+
         # 2. Audio & Visual Assembly (with fast checkpoint reuse if video already compiled)
         final_video_path = run_dir / "final_video.mp4"
         thumbnail_path = run_dir / "thumbnail.jpg"
+        scene_dicts = [s.model_dump() for s in script.scenes]
+        audios: List[Dict[str, Any]] = []
+        long_duration_sec = 0.0
+        final_description = script.description
 
         if final_video_path.exists() and final_video_path.stat().st_size > 100000:
             logger.info("⚡ Checkpoint found: Reusing existing final_video.mp4 directly (skipping TTS & visual re-render)")
             report(88, "Reused existing assembled 16:9 video!", 6)
+            # Load cached chapter metadata if audio_long exists to avoid timestamp drift
+            audio_long_dir = run_dir / "audio_long"
+            if audio_long_dir.exists():
+                for i, sc in enumerate(scene_dicts):
+                    mp3_cand = audio_long_dir / f"scene_{i}.mp3"
+                    if not mp3_cand.exists():
+                        mp3_cand = audio_long_dir / f"scene_{i+1}.mp3"
+                    audios.append({**sc, "duration": sc.get("estimated_duration_sec", 0.0)})
+                final_description = _recompute_chapters_description(script.description, audios, scene_dicts)
         else:
             # 2. Synthesize Audio for all scenes (isolated in audio_long)
             report(20, "Synthesizing voiceover narration for all chapters (Edge-TTS)...", 6)
-            scene_dicts = [s.model_dump() for s in script.scenes]
             audios = self.audio_gen.generate_scene_audios(
                 scene_dicts,
                 run_dir,
@@ -179,7 +535,12 @@ class YouTubeAgent:
                 subfolder="audio_long",
                 orientation="landscape",
             )
-            report(40, f"Voiceover synthesized for {len(audios)} chapters", 6)
+            long_duration_sec = round(sum(float(a.get("duration") or a.get("duration_sec") or 0.0) for a in audios if isinstance(a, dict)), 2)
+            # Recompute real YouTube chapter timestamps from actual synthesized audio durations
+            final_description = _recompute_chapters_description(script.description, audios, scene_dicts)
+            if final_description != (script.description or "").rstrip():
+                logger.info("⏱️ Recomputed 16:9 YouTube chapter timestamps from actual synthesized audio durations.")
+            report(40, f"Voiceover synthesized for {len(audios)} chapters ({long_duration_sec:.0f}s)", 6)
 
             # 3. Generate 16:9 Landscape Visuals
             report(45, "Generating 16:9 cinematic widescreen visual scenes...", 6)
@@ -191,8 +552,7 @@ class YouTubeAgent:
                 height=1080,
                 callback=lambda c, t, m: report(45 + int((c / t) * 20), m, 6),
             )
-            for i, sc in enumerate(audios):
-                sc["image_path"] = image_paths[i]
+            _align_scene_visuals(audios, image_paths, lang_code="en")
             report(65, "All 16:9 visual scenes ready", 6)
 
             # 4. Generate High-Converting 16:9 Custom Thumbnail
@@ -200,18 +560,27 @@ class YouTubeAgent:
             if thumbnail_path.exists() and thumbnail_path.stat().st_size > 5000:
                 logger.info("⚡ Checkpoint found: Reusing existing thumbnail.jpg")
             else:
-                self.thumbnail_gen.generate_thumbnail(
-                    headline=script.thumbnail_headline,
-                    visual_prompt=script.thumbnail_visual_prompt,
-                    output_path=thumbnail_path,
-                    accent_phrase=getattr(script, "thumbnail_accent", None),
-                )
+                thumb_kwargs: Dict[str, Any] = {
+                    "headline": script.thumbnail_headline,
+                    "visual_prompt": script.thumbnail_visual_prompt,
+                    "output_path": thumbnail_path,
+                    "accent_phrase": getattr(script, "thumbnail_accent", None),
+                }
+                if _supports_kwarg(self.thumbnail_gen.generate_thumbnail, "lang"):
+                    thumb_kwargs["lang"] = "en"
+                if selected_variant_style and _supports_kwarg(self.thumbnail_gen.generate_thumbnail, "variant_style"):
+                    thumb_kwargs["variant_style"] = selected_variant_style
+                self.thumbnail_gen.generate_thumbnail(**thumb_kwargs)
             report(75, f"Custom thumbnail ready: {thumbnail_path.name}", 6)
 
             # 5. Assemble 1080p Landscape Video with FFmpeg
             report(78, "Assembling 16:9 widescreen video with dynamic captions...", 6)
-            music_files = list(config.MUSIC_DIR.glob("*.mp3")) + list(config.MUSIC_DIR.glob("*.wav"))
-            bg_music = music_files[0] if music_files else None
+            bg_music = _select_background_music(seed_key=f"long:{script.title}")
+            sfx_cues = _detect_sfx_cues()
+            if bg_music:
+                logger.info(f"🎵 Selected background music (rotated): {bg_music.name}")
+            if sfx_cues:
+                logger.info(f"🔊 Detected optional SFX cues: {', '.join(sorted(sfx_cues.keys()))}")
             self.video_assembler.assemble_video(
                 scene_data=audios,
                 output_video_path=final_video_path,
@@ -222,6 +591,23 @@ class YouTubeAgent:
             )
             report(88, "16:9 widescreen video assembled successfully!", 6)
 
+        # Add concise series/playlist binge bridge cue & AI disclosure metadata
+        playlist_hint = getattr(config, "PLAYLIST_URL", "") or ""
+        if "playlist" not in final_description.lower() and "next in this series" not in final_description.lower():
+            if playlist_hint:
+                final_description = f"{final_description}\n\nNext in this series: {playlist_hint}"
+            else:
+                final_description = f"{final_description}\n\nNext in this series: Explore the full mindset & science playlist on our channel."
+
+        ai_disclosure = _build_ai_disclosure_metadata(
+            uses_photorealistic_ai=bool(getattr(config, "USES_PHOTOREALISTIC_AI", False)),
+            uses_ai_music=bool(getattr(config, "USES_AI_MUSIC", False)),
+        )
+        if ai_disclosure["requires_youtube_disclosure"]:
+            logger.info(f"ℹ️ AI Disclosure flag enabled: {ai_disclosure['disclosure_note']}")
+            if "synthetic" not in final_description.lower() and "ai-assisted" not in final_description.lower():
+                final_description = f"{final_description}\n\nDisclosure: {ai_disclosure['disclosure_note']}"
+
         # 6. Upload to YouTube with Custom Thumbnail & Chapters
         upload_result = None
         has_valid_auth = not dry_run and self.uploader.auth.is_token_valid()
@@ -230,15 +616,17 @@ class YouTubeAgent:
             report(90, "Uploading standard 16:9 video + custom thumbnail to YouTube...", 6)
             logger.info(f"📤 Uploading standard video to YouTube: '{script.title}'...")
             try:
-                upload_result = self.uploader.upload_video(
-                    video_path=final_video_path,
-                    title=script.title,
-                    description=script.description,
-                    tags=script.tags,
-                    category_id=script.category_id,
-                    pinned_comment=script.pinned_comment,
-                    thumbnail_path=thumbnail_path,
-                )
+                upload_kwargs: Dict[str, Any] = {
+                    "video_path": final_video_path,
+                    "title": script.title,
+                    "description": final_description,
+                    "tags": script.tags,
+                    "category_id": script.category_id,
+                    "thumbnail_path": thumbnail_path,
+                }
+                if _supports_kwarg(self.uploader.upload_video, "pinned_comment"):
+                    upload_kwargs["pinned_comment"] = script.pinned_comment
+                upload_result = self.uploader.upload_video(**upload_kwargs)
                 logger.info(f"🎉 Standard Video Live on YouTube: {upload_result['video_url']}")
                 report(100, f"Standard Video Uploaded! URL: {upload_result['video_url']}", 6)
             except Exception as e:
@@ -268,6 +656,16 @@ class YouTubeAgent:
             }
             report(100, f"Dry run complete! Video saved: {final_video_path.name}", 6)
 
+        if not dry_run and upload_result and upload_result.get("video_id"):
+            _record_feedback_safe(
+                video_id=upload_result.get("video_id"),
+                title=script.title,
+                topic=topic or script.title,
+                upload_result=upload_result,
+                content_format="long",
+                archetype=getattr(script, "narrative_archetype", None),
+            )
+
         # Dispatch failure alert if live upload was requested but deferred/failed
         if not dry_run and upload_result.get("status") in ("QUEUED_LOCALLY", "SAVED_LOCALLY_NEEDS_AUTH", "FAILED"):
             send_failure_alert(
@@ -286,11 +684,19 @@ class YouTubeAgent:
                 pass
         sdata["youtube_video"] = {
             "title": script.title,
-            "description": script.description,
+            "description": final_description,
             "tags": script.tags,
             "video_path": str(final_video_path.resolve()),
             "thumbnail_path": str(thumbnail_path.resolve()),
             "upload_result": upload_result,
+            "duration_sec": long_duration_sec,
+            "scene_count": len(script.scenes),
+            "ab_variants": ab_packaging.get("variants", []),
+            "variant_style": selected_variant_style,
+            "narrative_archetype": getattr(script, "narrative_archetype", ""),
+            "hook_archetype": getattr(script, "hook_archetype", ""),
+            "ai_disclosure": ai_disclosure,
+            "series_binge_hint": playlist_hint or "channel_playlist",
         }
         sum_file.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
 
@@ -417,7 +823,8 @@ class YouTubeAgent:
             orientation="portrait",
             callback=audio_sub_cb,
         )
-        report(40, f"Voiceover ready for all {len(scene_dicts)} scenes", 2)
+        duration_check = _check_shorts_duration_gate(scene_audios, lang_code="en")
+        report(40, f"Voiceover ready for all {len(scene_dicts)} scenes ({duration_check['total_duration_sec']:.0f}s)", 2)
 
         # -------------------------------------------------------------
         # STEP 3: Generate AI Visuals
@@ -431,10 +838,23 @@ class YouTubeAgent:
 
         image_paths = self.image_gen.generate_all_scenes(scene_dicts, run_dir, callback=image_sub_cb)
 
-        # Combine audio & image info for each scene
-        for i, scene in enumerate(scene_audios):
-            scene["image_path"] = image_paths[i]
+        # Safely combine audio & image info for each scene
+        _align_scene_visuals(scene_audios, image_paths, lang_code="en")
         report(65, f"All {len(image_paths)} visual scenes rendered", 3)
+
+        # Build A/B packaging metadata for Short
+        ab_packaging = _build_ab_packaging_safe(script.title, hook_style="curiosity")
+        selected_variant = ab_packaging.get("selected") or {}
+        selected_variant_style = (
+            selected_variant.get("layout_style")
+            or selected_variant.get("variant_style")
+            or selected_variant.get("thumbnail_badge")
+            or ""
+        )
+        ai_disclosure = _build_ai_disclosure_metadata(
+            uses_photorealistic_ai=bool(getattr(config, "USES_PHOTOREALISTIC_AI", False)),
+            uses_ai_music=bool(getattr(config, "USES_AI_MUSIC", False)),
+        )
 
         # -------------------------------------------------------------
         # STEP 4: Assemble & Render Video
@@ -442,15 +862,17 @@ class YouTubeAgent:
         report(68, "Composing vertical video with animated captions...", 4)
         logger.info("🎬 [Step 4/5] Composing video with animated subtitles & zoom effects...")
         final_video_path = run_dir / "final_short.mp4"
-        
+
         if final_video_path.exists() and final_video_path.stat().st_size > 100000:
             logger.info(f"⚡ Checkpoint found: Reusing existing rendered video ({final_video_path.name})")
             report(85, "Reused existing assembled video!", 4)
         else:
-            music_files = list(config.MUSIC_DIR.glob("*.mp3")) + list(config.MUSIC_DIR.glob("*.wav"))
-            bg_music = music_files[0] if music_files else None
+            bg_music = _select_background_music(seed_key=f"short:{script.title}")
+            sfx_cues = _detect_sfx_cues()
             if bg_music:
-                logger.info(f"🎵 Adding background music: {bg_music.name}")
+                logger.info(f"🎵 Adding background music (rotated): {bg_music.name}")
+            if sfx_cues:
+                logger.info(f"🔊 Detected optional SFX cues: {', '.join(sorted(sfx_cues.keys()))}")
 
             def video_sub_cb(curr: int, tot: int, msg: str):
                 pct = 65 + int((curr / tot) * 20)
@@ -472,16 +894,26 @@ class YouTubeAgent:
             report(88, "Uploading video directly to YouTube channel...", 5)
             logger.info("📤 [Step 5/5] Uploading video to YouTube channel...")
             try:
-                upload_result = self.uploader.upload_video(
-                    video_path=final_video_path,
-                    title=script.title,
-                    description=script.description,
-                    tags=script.tags,
-                    category_id=script.category_id,
-                    pinned_comment=script.pinned_comment,
-                )
+                upload_kwargs: Dict[str, Any] = {
+                    "video_path": final_video_path,
+                    "title": script.title,
+                    "description": script.description,
+                    "tags": script.tags,
+                    "category_id": script.category_id,
+                }
+                if _supports_kwarg(self.uploader.upload_video, "pinned_comment"):
+                    upload_kwargs["pinned_comment"] = script.pinned_comment
+                upload_result = self.uploader.upload_video(**upload_kwargs)
                 logger.info(f"🎉 Video live at: {upload_result['video_url']}")
                 report(100, f"Uploaded! URL: {upload_result['video_url']}", 5)
+                _record_feedback_safe(
+                    video_id=upload_result.get("video_id"),
+                    title=script.title,
+                    topic=topic or _strip_shorts_hashtags(script.title),
+                    upload_result=upload_result,
+                    content_format="shorts",
+                    archetype=getattr(script, "narrative_archetype", None),
+                )
                 # Cleanup local media files on successful upload to save disk space
                 self.self_healer.cleanup_media(run_dir, final_video_path)
             except Exception as upload_err:
@@ -523,8 +955,9 @@ class YouTubeAgent:
             logger.info("=" * 60)
             report(90, "Generating accompanying Standard YouTube Landscape Video (16:9)...", 6)
             try:
+                long_topic = _strip_shorts_hashtags(script.title) if hasattr(script, "title") else topic
                 video_result = self.generate_standard_video(
-                    topic=script.title if hasattr(script, "title") else topic,
+                    topic=long_topic or topic,
                     run_dir=run_dir,
                     dry_run=dry_run,
                     progress_callback=progress_callback,
@@ -540,9 +973,16 @@ class YouTubeAgent:
             "description": script.description,
             "tags": script.tags,
             "video_path": str(final_video_path.resolve()),
+            "duration_sec": duration_check["total_duration_sec"],
+            "duration_gate": duration_check,
             "dry_run": dry_run,
             "upload_result": upload_result,
             "youtube_video": video_result,
+            "ab_variants": ab_packaging.get("variants", []),
+            "variant_style": selected_variant_style,
+            "narrative_archetype": getattr(script, "narrative_archetype", ""),
+            "hook_archetype": getattr(script, "hook_archetype", ""),
+            "ai_disclosure": ai_disclosure,
             "community_poll": script.community_poll.model_dump() if script.community_poll else None,
         }
 
@@ -678,6 +1118,8 @@ class YouTubeAgent:
         )
 
         final_videos = {}
+        duration_checks: Dict[str, Dict[str, Any]] = {}
+        durations_sec: Dict[str, float] = {}
         if all_shorts_exist:
             logger.info("⚡ Checkpoint found: All 3 assembled localized videos exist. Reusing directly (skipping TTS & visual re-render).")
             for lc in ["en", "hi", "gu"]:
@@ -698,6 +1140,9 @@ class YouTubeAgent:
                     subfolder=folder,
                     orientation="portrait",
                 )
+                dcheck = _check_shorts_duration_gate(audios[lang_code], lang_code=lang_code)
+                duration_checks[lang_code] = dcheck
+                durations_sec[lang_code] = dcheck["total_duration_sec"]
             report(45, "Voiceovers synthesized for all 3 languages", 2)
 
             # STEP 3: Generate 9:16 Visuals (with scene checkpointing)
@@ -710,12 +1155,15 @@ class YouTubeAgent:
             # STEP 4: Assemble 3 Videos with localized fonts (with clip & video checkpointing)
             report(68, "Assembling 3 localized vertical videos with animated captions...", 4)
             logger.info("🎬 [Step 4/5] Assembling 3 localized vertical video versions...")
-            music_files = list(config.MUSIC_DIR.glob("*.mp3")) + list(config.MUSIC_DIR.glob("*.wav"))
-            bg_music = music_files[0] if music_files else None
+            bg_music = _select_background_music(seed_key=f"trilingual:{package.topic}")
+            sfx_cues = _detect_sfx_cues()
+            if bg_music:
+                logger.info(f"🎵 Selected background music (rotated): {bg_music.name}")
+            if sfx_cues:
+                logger.info(f"🔊 Detected optional SFX cues: {', '.join(sorted(sfx_cues.keys()))}")
 
             for lang_code in ["en", "hi", "gu"]:
-                for i, sc in enumerate(audios[lang_code]):
-                    sc["image_path"] = image_paths[i]
+                _align_scene_visuals(audios[lang_code], image_paths, lang_code=lang_code)
                 out_video = run_dir / f"final_short_{lang_code}.mp4"
                 if out_video.exists() and out_video.stat().st_size > 50000:
                     logger.info(f"⚡ Checkpoint found: Reusing assembled video {out_video.name}")
@@ -730,6 +1178,19 @@ class YouTubeAgent:
                     final_videos[lang_code] = out_video
 
             report(85, "All 3 video language versions assembled!", 4)
+
+        ab_packaging = _build_ab_packaging_safe(package.english.title, hook_style="curiosity")
+        selected_variant = ab_packaging.get("selected") or {}
+        selected_variant_style = (
+            selected_variant.get("layout_style")
+            or selected_variant.get("variant_style")
+            or selected_variant.get("thumbnail_badge")
+            or ""
+        )
+        ai_disclosure = _build_ai_disclosure_metadata(
+            uses_photorealistic_ai=bool(getattr(config, "USES_PHOTOREALISTIC_AI", False)),
+            uses_ai_music=bool(getattr(config, "USES_AI_MUSIC", False)),
+        )
 
         pkg_dict = {
             "en": package.english.model_dump(),
@@ -768,6 +1229,7 @@ class YouTubeAgent:
                 ("gu", "Gujarati", "🇮🇳", package.gujarati),
             ]
             total_langs = len(lang_packages)
+            uploader_accepts_pin = _supports_kwarg(self.uploader.upload_video, "pinned_comment")
 
             for idx, (lang_code, lang_name, flag, lang_pkg) in enumerate(lang_packages, 1):
                 vid_path = final_videos[lang_code]
@@ -784,16 +1246,29 @@ class YouTubeAgent:
 
                 if has_valid_auth:
                     try:
-                        res = self.uploader.upload_video(
-                            video_path=vid_path,
-                            title=lang_pkg.title,
-                            description=lang_pkg.description + f"\n\n{lang_pkg.hashtags}",
-                            tags=lang_pkg.tags,
-                            category_id=config.DEFAULT_CATEGORY_ID,
-                        )
+                        pin_text = getattr(lang_pkg, "pinned_comment", None) or getattr(package, "pinned_comment", None)
+                        upload_kwargs: Dict[str, Any] = {
+                            "video_path": vid_path,
+                            "title": lang_pkg.title,
+                            "description": lang_pkg.description + f"\n\n{lang_pkg.hashtags}",
+                            "tags": lang_pkg.tags,
+                            "category_id": config.DEFAULT_CATEGORY_ID,
+                        }
+                        if uploader_accepts_pin and pin_text:
+                            upload_kwargs["pinned_comment"] = pin_text
+                        res = self.uploader.upload_video(**upload_kwargs)
                         upload_results[lang_code] = res
                         logger.info(f"🎉 [YOUTUBE {lang_name.upper()} LIVE]: {res['video_url']}")
                         report(pct, f"✓ YouTube {lang_name}: {res['video_url']}", 5)
+
+                        _record_feedback_safe(
+                            video_id=res.get("video_id"),
+                            title=lang_pkg.title,
+                            topic=package.topic,
+                            upload_result=res,
+                            content_format="shorts",
+                            archetype=getattr(lang_pkg, "narrative_archetype", None) or getattr(package, "narrative_archetype", None),
+                        )
 
                         # Immediately checkpoint summary.json after each language upload
                         try:
@@ -802,7 +1277,11 @@ class YouTubeAgent:
                                 "topic": package.topic,
                                 "title": package.english.title,
                                 "videos": {k: str(v.resolve()) for k, v in final_videos.items()},
+                                "durations_sec": durations_sec,
                                 "youtube": upload_results,
+                                "ab_variants": ab_packaging.get("variants", []),
+                                "variant_style": selected_variant_style,
+                                "ai_disclosure": ai_disclosure,
                                 "dry_run": dry_run,
                             }
                             sum_file.write_text(json.dumps(sdata, indent=2), encoding="utf-8")
@@ -870,8 +1349,9 @@ class YouTubeAgent:
             logger.info("=" * 60)
             report(88, "Generating Standard YouTube Landscape Video (16:9)...", 6)
             try:
+                long_topic = _strip_shorts_hashtags(package.topic) or package.topic
                 video_result = self.generate_standard_video(
-                    topic=package.topic,
+                    topic=long_topic,
                     run_dir=run_dir,
                     dry_run=dry_run,
                     progress_callback=progress_callback,
@@ -947,11 +1427,18 @@ class YouTubeAgent:
             "theme_category": package.theme_category,
             "title": package.english.title,
             "videos": {k: str(v.resolve()) for k, v in final_videos.items()},
+            "durations_sec": durations_sec,
+            "duration_gates": duration_checks,
             "youtube": upload_results,
             "youtube_video": video_result,
             "instagram": ig_results,
             "facebook": fb_results,
             "whatsapp": wa_results,
+            "ab_variants": ab_packaging.get("variants", []),
+            "variant_style": selected_variant_style,
+            "narrative_archetype": getattr(package, "narrative_archetype", "") or getattr(package.english, "narrative_archetype", ""),
+            "hook_archetype": getattr(package, "hook_archetype", "") or getattr(package.english, "hook_archetype", ""),
+            "ai_disclosure": ai_disclosure,
             "dry_run": dry_run,
             "community_poll": package.community_poll.model_dump() if package.community_poll else None,
         }

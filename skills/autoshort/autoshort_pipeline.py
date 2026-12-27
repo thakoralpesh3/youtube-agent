@@ -4,11 +4,14 @@ autoshort_pipeline.py - Autonomous CLI runner for creating high-retention facele
 
 Usage:
     python3 autoshort_pipeline.py --topic "The Dopamine Reset Protocol"
+    python3 autoshort_pipeline.py --topic "Stoic Mindset" --lang hi --dry-run
     python3 autoshort_pipeline.py --topic "Stoic Mindset" --trilingual
     python3 autoshort_pipeline.py --dry-run
 """
 
 import argparse
+import datetime
+import json
 import os
 import sys
 from pathlib import Path
@@ -28,6 +31,73 @@ from rich.console import Console
 from rich.panel import Panel
 
 console = Console()
+
+
+def _run_localized_single_short(agent, lang_code: str, topic: str, dry_run: bool, platform: str) -> dict:
+    """Runs a single-language Hindi or Gujarati Short without modifying agent.run()."""
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir = config.OUTPUT_DIR / f"run_{lang_code}_{timestamp}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    package = agent.script_gen.generate_trilingual_script(specific_topic=topic or None)
+    lang_pkg = package.hindi if lang_code == "hi" else package.gujarati
+
+    pkg_file = run_dir / "package.json"
+    pkg_file.write_text(json.dumps(package.model_dump(), indent=2, ensure_ascii=False), encoding="utf-8")
+
+    scenes_dict = [s.model_dump() for s in lang_pkg.scenes]
+    audios = agent.audio_gen.generate_scene_audios(
+        scenes_dict,
+        run_dir,
+        lang=lang_code,
+        subfolder=f"audio_{lang_code}",
+        orientation="portrait",
+    )
+
+    visual_scenes = [s.model_dump() for s in package.english.scenes]
+    image_paths = agent.image_gen.generate_all_scenes(visual_scenes, run_dir)
+    for i, sc in enumerate(audios):
+        if image_paths:
+            sc["image_path"] = image_paths[min(i, len(image_paths) - 1)]
+
+    music_files = list(config.MUSIC_DIR.glob("*.mp3")) + list(config.MUSIC_DIR.glob("*.wav"))
+    bg_music = music_files[0] if music_files else None
+
+    out_video = run_dir / f"final_short_{lang_code}.mp4"
+    agent.video_assembler.assemble_video(
+        scene_data=audios,
+        output_video_path=out_video,
+        background_music_path=bg_music,
+        lang=lang_code,
+    )
+
+    upload_result = {"status": "DRY_RUN", "video_path": str(out_video.resolve())}
+    if not dry_run and platform in ("youtube", "all") and agent.uploader.auth.is_token_valid():
+        pinned = getattr(lang_pkg, "pinned_comment", None)
+        upload_kwargs = {
+            "video_path": out_video,
+            "title": lang_pkg.title,
+            "description": f"{lang_pkg.description}\n\n{lang_pkg.hashtags}",
+            "tags": lang_pkg.tags,
+            "category_id": config.DEFAULT_CATEGORY_ID,
+        }
+        if pinned:
+            upload_kwargs["pinned_comment"] = pinned
+        upload_result = agent.uploader.upload_video(**upload_kwargs)
+
+    summary = {
+        "timestamp": timestamp,
+        "language": lang_code,
+        "topic": package.topic,
+        "title": lang_pkg.title,
+        "video_path": str(out_video.resolve()),
+        "youtube": {lang_code: upload_result},
+        "status": upload_result.get("status", "SUCCESS"),
+        "dry_run": dry_run,
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    return summary
+
 
 def run_pipeline():
     parser = argparse.ArgumentParser(description="AutoShort Autonomous Video Creation Pipeline")
@@ -58,6 +128,15 @@ def run_pipeline():
             force=True,
             resume=True
         )
+    elif args.lang in ("hi", "gu"):
+        console.print(f"\n[bold yellow]🚀 Initiating Localized Faceless Short Pipeline ({args.lang.upper()})...[/bold yellow]")
+        result = _run_localized_single_short(
+            agent=agent,
+            lang_code=args.lang,
+            topic=args.topic,
+            dry_run=args.dry_run,
+            platform=args.platform,
+        )
     else:
         console.print(f"\n[bold yellow]🚀 Initiating Faceless Short Pipeline ({args.lang.upper()})...[/bold yellow]")
         result = agent.run(
@@ -71,6 +150,7 @@ def run_pipeline():
     status = result.get("status", "SUCCESS") if isinstance(result, dict) else "COMPLETE"
     console.print(f"🎉 [bold green]AUTOSHORT EXECUTION COMPLETE![/bold green] Status: [bold cyan]{status}[/bold cyan]")
     console.print("=" * 65)
+
 
 if __name__ == "__main__":
     run_pipeline()

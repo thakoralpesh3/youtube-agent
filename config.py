@@ -1,6 +1,11 @@
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv(*_args, **_kwargs):  # type: ignore[misc]
+        return False
 
 # Base directory
 BASE_DIR = Path(__file__).resolve().parent
@@ -125,9 +130,58 @@ OUTPUT_DIR = BASE_DIR / "output"
 ASSETS_DIR = BASE_DIR / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
 MUSIC_DIR = ASSETS_DIR / "music"
+SFX_DIR = ASSETS_DIR / "sfx"
+VOICE_PROFILE_PATH = BASE_DIR / "templates" / "voice.md"
 SOCIAL_TRACKER_FILE = OUTPUT_DIR / "social_daily_tracker.json"
 YOUTUBE_TRACKER_FILE = OUTPUT_DIR / "youtube_daily_tracker.json"
 YOUTUBE_CLEANER_TRACKER_FILE = OUTPUT_DIR / "youtube_cleaner_tracker.json"
+
+# 2026 Content Generation, Packaging & Audio Standards (from Shorts/Long-form research)
+SHORTS_SAFE_ZONE = {
+    "x_min": 48,
+    "x_max": 888,
+    "y_min": 288,
+    "y_max": 1248,
+    "center_x": 468,
+    "caption_y": 1080,
+}
+SHORTS_TARGET_DURATION_SEC = (28, 55)
+SHORTS_MAX_SAFE_DURATION_SEC = 58  # Stay under 60s to avoid global Content ID block rule
+LONG_TARGET_DURATION_MIN = (10, 16)
+LONG_TITLE_CHAR_RANGE = (30, 50)
+SHORTS_TITLE_MAX_CHARS = 58
+
+AUDIO_TARGET_LUFS = -14.0
+AUDIO_TRUE_PEAK_DB = -1.0
+AUDIO_SAMPLE_RATE = 48000
+SHORTS_TTS_RATE_BY_LANG = {"en": "+8%", "hi": "+3%", "gu": "+2%"}
+LONG_TTS_RATE = "+0%"
+
+# 7 Rotating Narrative Archetypes (anti-template variety for Inauthentic Content compliance)
+ANTI_TEMPLATE_ARCHETYPES = [
+    "Historical Parable",
+    "Contrarian Myth-Bust",
+    "Protocol Breakdown",
+    "Nature/Wildlife Parallel",
+    "Tier/Ranking",
+    "Rule List",
+    "Couplet + Everyday Case",
+]
+
+# 2026 YouTube AI / Inauthentic Content Policy Guardrails
+AI_POLICY_GUARDRAILS = (
+    "2026 YOUTUBE AI & INAUTHENTIC CONTENT COMPLIANCE:\n"
+    "- Frame neuroscience, health, fitness, and discipline topics as educational research summaries citing published concepts/mechanisms/philosophers.\n"
+    "- NEVER impersonate a doctor, therapist, licensed coach, or fake human expert giving medical, legal, financial, or personal diagnoses.\n"
+    "- Deliver an original, distinct angle and concrete insight on every run (no generic interchangeable quote slideshows).\n"
+    "- Rotate narrative archetypes, hook formulas, visual layouts, and music moods across runs to avoid mass-produced identical templates.\n"
+    "- Include a concise disclosure note whenever photorealistic AI visuals or AI-generated music assets are used."
+)
+
+DEFAULT_DISCLOSURE_LINE = (
+    "Note: Some visuals or background audio may include AI-generated elements. "
+    "Educational commentary only — not medical advice."
+)
 
 # Default font path
 DEFAULT_FONT_PATH = FONTS_DIR / "Montserrat-Variable.ttf"
@@ -135,14 +189,54 @@ if not DEFAULT_FONT_PATH.exists():
     # Fallback to LiberationSans if custom font not found
     DEFAULT_FONT_PATH = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
 
+# Ordered multilingual caption/thumbnail font candidates (custom assets -> Noto/Mukta -> installed system fallbacks)
+CAPTION_FONT_CANDIDATES = {
+    "en": [
+        FONTS_DIR / "Anton-Regular.ttf",
+        FONTS_DIR / "Montserrat-Black.ttf",
+        FONTS_DIR / "Montserrat-ExtraBold.ttf",
+        FONTS_DIR / "Montserrat-Bold.ttf",
+        FONTS_DIR / "Montserrat-Variable.ttf",
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+    ],
+    "hi": [
+        FONTS_DIR / "NotoSansDevanagari-ExtraBold.ttf",
+        FONTS_DIR / "NotoSansDevanagari-Bold.ttf",
+        FONTS_DIR / "Mukta-ExtraBold.ttf",
+        FONTS_DIR / "Mukta-Bold.ttf",
+        FONTS_DIR / "AnekDevanagari-Bold.ttf",
+        Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    ],
+    "gu": [
+        FONTS_DIR / "NotoSansGujarati-Bold.ttf",
+        FONTS_DIR / "NotoSansGujarati-Black.ttf",
+        FONTS_DIR / "Mukta-ExtraBold.ttf",
+        FONTS_DIR / "Mukta-Bold.ttf",
+        Path("/usr/share/fonts/truetype/noto/NotoSansGujarati-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/lohit-gujarati/Lohit-Gujarati.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    ],
+}
+
 # Ensure required directories exist
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 FONTS_DIR.mkdir(parents=True, exist_ok=True)
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+SFX_DIR.mkdir(parents=True, exist_ok=True)
 
 # Online Web Control Center & Remote Access
 WEB_SERVER_HOST = os.getenv("WEB_SERVER_HOST", "0.0.0.0")
 WEB_SERVER_PORT = int(os.getenv("WEB_SERVER_PORT", "8085"))
+# SECURITY WARNING: Always override DASHBOARD_PASSWORD via environment variable or .env in production.
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "chamunda2026")
 
 # Optional Telegram Remote Control Bot

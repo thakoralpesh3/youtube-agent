@@ -1,12 +1,57 @@
 {
- "version": "1.0",
- "note": "21 hook formulas for YouTube. A YouTube hook is the first 15 seconds and it does three jobs: confirm the click the title promised, raise a question the viewer cannot close, and prove the payoff exists. A hook that only does the third is a summary and it leaks. Every formula here carries the shape, a worked example, the failure mode, and the patterns hookscore.py classifies transcribed speech against.",
+ "version": "2.0",
+ "note": "28 hook formulas (21 core + 7 2025-2026 Mindset/Stoicism/Science/EN-HI-GU archetypes) plus 7 anti-template narrative rotation archetypes for YouTube Shorts and Long-Form. A Shorts hook lands in 0-1.5s; a Long-Form hook lands in 0-30s and does three jobs: confirm the title promise, establish stakes/credibility, and open a curiosity loop. Compatible with hookscore.py and swipe.py via the 'hooks' key.",
  "rules": [
-  "Confirm the title in the first sentence. A hook that ignores its own title is why people leave at 0:08.",
+  "Confirm the title in the first sentence. Zero greetings, logos, or channel intros.",
   "One idea. A hook carrying two promises keeps neither.",
-  "Specific beats big. '400 to 200,000 in seven months' outperforms 'massive growth'.",
-  "Show the artifact inside 20 seconds if you promised one.",
-  "Never open with who you are. The subscribe pitch has not been earned yet."
+  "Specific beats big. '3-second pause' and '90-minute cycle' outperform 'massive results'.",
+  "Rotate narrative archetypes across consecutive uploads to stay original and avoid template repetition.",
+  "Frame health, dopamine, sleep, and fitness as educational research summaries — never a fake-doctor persona.",
+  "End Shorts with a seamless loop bridge back to line 1; end Long-Form with a next-problem bridge outro."
+ ],
+ "narrative_archetypes": [
+  {
+   "id": "historical-parable",
+   "name": "Historical Parable",
+   "shorts_shape": "Open on a specific historical crisis (Zeno, Marcus Aurelius, Epictetus) -> extract 1 sharp rule -> apply to a modern moment -> loop bridge.",
+   "longform_shape": "In-medias-res biographical anchor (0-30s) -> why the ancient test mirrors today -> 3-5 Stoic principles -> bounded daily protocol -> next-problem bridge."
+  },
+  {
+   "id": "myth-bust",
+   "name": "Myth-Bust",
+   "shorts_shape": "Call out the common advice directly -> reveal the biological/behavioral reason it backfires -> give the opposite 1-step fix -> loop bridge.",
+   "longform_shape": "Contrarian myth hook -> prove why conventional advice fails (problem before solution) -> core mechanism -> contrast loops -> practical reset protocol."
+  },
+  {
+   "id": "tier-ranking",
+   "name": "Tier/Ranking",
+   "shorts_shape": "Rank 3 habits/triggers from worst to #1 -> hold #1 until beat 4 -> punchy takeaway -> loop bridge.",
+   "longform_shape": "Show the ranking framework in seconds 0-10 while withholding #1 -> break down bottom traps -> mid-tier wins -> #1 science-backed winner -> action plan."
+  },
+  {
+   "id": "protocol-breakdown",
+   "name": "Protocol Breakdown",
+   "shorts_shape": "Name the exact timed fix (e.g. 20-second rule, 5-min reset) -> explain the mechanism in 1 line -> step 1/2/3 -> loop bridge.",
+   "longform_shape": "Promise a bounded outcome -> explain the underlying physiology/psychology -> step-by-step daily protocol with friction removal -> 7-day commitment."
+  },
+  {
+   "id": "nature-wildlife-parallel",
+   "name": "Nature/Wildlife Parallel",
+   "shorts_shape": "Vivid survival fact (eagle, wolf, lion, bamboo, ant) -> instant pivot to human focus/discipline -> 1 crisp rule -> loop bridge.",
+   "longform_shape": "High-stakes sensory nature scene -> concrete biological adaptation -> 3 parallels to human resilience/focus -> modern habit application."
+  },
+  {
+   "id": "contrarian-truth",
+   "name": "Contrarian Truth",
+   "shorts_shape": "Blunt 1-line reality check challenging ego/comfort -> expose the hidden cost -> calm mindset reframe -> loop bridge.",
+   "longform_shape": "Mirror the viewer's internal contradiction -> contrast loop ('Most people think X. What actually happens is Y.') -> evidence anchors -> re-framed identity shift."
+  },
+  {
+   "id": "couplet-everyday-case",
+   "name": "Couplet + Everyday Case",
+   "shorts_shape": "Sharp memorable proverb/aphorism (or poetic Hindi/Gujarati line) -> relatable student/work/phone moment -> practical takeaway -> loop bridge.",
+   "longform_shape": "Open with a timeless proverb or couplet -> ground it in everyday modern distractions -> dissect 3 real-world traps -> memorable emotional close + next-problem bridge."
+  }
  ],
  "hooks": [
   {
@@ -54,7 +99,8 @@
    "match": [
     "\\beveryone (says|thinks|tells you)\\b",
     "\\bis (actually )?wrong\\b",
-    "\\bnobody (tells|talks about)\\b"
+    "\\bnobody (tells|talks about)\\b",
+    "\\bmost people think\\b"
    ]
   },
   {
@@ -84,10 +130,11 @@
    "id": "the-clock",
    "name": "The Clock",
    "shape": "Bound the payoff in time.",
-   "example": "In the next six minutes you will have a working title, thumbnail and script for your next video.",
+   "example": "Give me 14 minutes and I will show you how to rebuild your focus from zero.",
    "fails_when": "The clock has to be true. Overrun it and the next video's hook is not believed.",
    "match": [
     "\\bin (the next )?\\d+ (seconds|minutes|hours)\\b",
+    "\\bgive me \\d+ (minutes|seconds)\\b",
     "\\bby the end of this video\\b",
     "\\bunder \\d+\\b"
    ]
@@ -108,7 +155,7 @@
    "id": "the-question",
    "name": "The Question",
    "shape": "Ask the exact question the viewer typed into search.",
-   "example": "Why do your videos die at 30 seconds when the topic is fine?",
+   "example": "Why can you scroll for 3 hours, but 5 minutes of work feels impossible?",
    "fails_when": "Must be the viewer's question, not yours. Pull it from your own comments.",
    "match": [
     "^(why|how|what|when|should|can|do|does|is)\\b",
@@ -136,7 +183,7 @@
    "match": [
     "\\b(broke|break|breaking) (it )?down\\b",
     "\\bteardown\\b",
-    "\\banalys(ed|ed|is|e)\\b",
+    "\\banalys(ed|is|e)\\b",
     "\\bI pulled\\b"
    ]
   },
@@ -144,8 +191,8 @@
    "id": "the-stack",
    "name": "The Stack",
    "shape": "Two named tools combined into one outcome.",
-   "example": "Claude plus your YouTube Studio export gives you next week's upload schedule in one prompt.",
-   "fails_when": "Both tools must be nameable and the outcome must need both.",
+   "example": "Sunlight plus a 90-minute caffeine delay resets your morning alertness faster than extra coffee.",
+   "fails_when": "Both inputs must be nameable and the outcome must need both.",
    "match": [
     "\\b\\w+ (plus|\\+) \\w+\\b",
     "\\bcombine\\b",
@@ -156,11 +203,11 @@
    "id": "the-warning",
    "name": "The Warning",
    "shape": "A cost the viewer is about to pay.",
-   "example": "Do not upload another video until you check this one setting.",
+   "example": "Stop waking up and checking your phone—it wrecks your focus for 4 hours.",
    "fails_when": "If the cost is small the hook is a lie. Reserve it.",
    "match": [
     "\\bdo not\\b",
-    "\\bdon'?t (upload|post|publish|start)\\b",
+    "\\bdon'?t (upload|post|publish|start|check|scroll)\\b",
     "\\bbefore you\\b",
     "\\bstop\\b"
    ]
@@ -169,7 +216,7 @@
    "id": "the-list",
    "name": "The List",
    "shape": "A counted set, with the count in the first line.",
-   "example": "Seven things I would do differently if I started a channel in 2026.",
+   "example": "3 Stoic rules Marcus Aurelius used when he wanted to quit.",
    "fails_when": "The count must be exact and every item must be different in kind.",
    "match": [
     "^\\d+ \\w+",
@@ -181,7 +228,7 @@
    "name": "The Receipt",
    "shape": "Show the artifact first, explain second.",
    "example": "This is the analytics page. This video did 40% of the channel's watch time. Here is why.",
-   "fails_when": "Requires a real screenshot. A described receipt is not a receipt.",
+   "fails_when": "Requires a real screenshot or named study. A described receipt is not a receipt.",
    "match": [
     "\\bthis is (the|my)\\b",
     "\\bscreenshot\\b",
@@ -196,7 +243,7 @@
    "example": "YouTube tells you which videos are underperforming. Almost nobody opens the report.",
    "fails_when": "Do not claim insider access you do not have.",
    "match": [
-    "\\b(nobody|almost nobody|most people) (knows?|opens?|uses?)\\b",
+    "\\b(nobody|almost nobody|most people) (knows?|opens?|uses?|miss)\\b",
     "\\bhidden\\b",
     "\\bburied\\b"
    ]
@@ -205,7 +252,7 @@
    "id": "the-impossible",
    "name": "The Impossible Claim",
    "shape": "State something that sounds untrue, then prove it.",
-   "example": "You can write, title, thumbnail and schedule a week of videos without opening a single editor.",
+   "example": "You can rebuild your daily discipline without relying on morning motivation.",
    "fails_when": "The proof has to start within 20 seconds or it reads as clickbait.",
    "match": [
     "\\bwithout\\b",
@@ -218,7 +265,7 @@
    "id": "the-comparison",
    "name": "The Comparison",
    "shape": "Two named options, one winner.",
-   "example": "I wrote the same video three ways. One of them held 62% and the other two did not.",
+   "example": "Motivation vs discipline: one dies on hard mornings and the other compounds quietly.",
    "fails_when": "Say the losing option out loud. A comparison with no loser is an advert.",
    "match": [
     "\\bvs\\.?\\b",
@@ -231,10 +278,10 @@
    "id": "the-origin",
    "name": "The Origin",
    "shape": "Where a result actually came from.",
-   "example": "Every video on this channel starts in the same 12-line file. Here it is.",
-   "fails_when": "Works once per channel. It is a reveal about you, and you only have one.",
+   "example": "The real reason you quit habits on day four starts the night before.",
+   "fails_when": "Must point to a concrete root cause, not vague mindset talk.",
    "match": [
-    "\\bevery (video|post) .* starts\\b",
+    "\\bevery (video|post|habit) .* starts\\b",
     "\\bit all (starts|started)\\b",
     "\\bthe (real )?reason\\b"
    ]
@@ -243,8 +290,8 @@
    "id": "the-deadline",
    "name": "The Deadline",
    "shape": "Something is changing on a date.",
-   "example": "The old description format stops mattering this month. Here is what replaces it.",
-   "fails_when": "Only use with a real, checkable date. This is the fastest formula to lose trust with.",
+   "example": "Your sleep cycle changes every hour after midnight. Here is what happens next.",
+   "fails_when": "Only use with a real, checkable timeframe or threshold.",
    "match": [
     "\\b(this|next) (week|month|year)\\b",
     "\\bis changing\\b",
@@ -256,12 +303,95 @@
    "id": "the-direct-address",
    "name": "The Direct Address",
    "shape": "Name the exact viewer in the first six words.",
-   "example": "If you have under a thousand subscribers, this is the only video you need this week.",
-   "fails_when": "Narrow beats broad. 'If you make videos' addresses nobody.",
+   "example": "If you feel exhausted after 8 hours of sleep, check this one cycle.",
+   "fails_when": "Narrow beats broad. 'If you want success' addresses nobody.",
    "match": [
     "^if you\\b",
     "\\bfor (anyone|everyone|people) who\\b",
     "\\byou specifically\\b"
+   ]
+  },
+  {
+   "id": "in-medias-res-historical",
+   "name": "In-Medias-Res Historical Anchor",
+   "shape": "Drop into a specific historical crisis with a named thinker (Zeno, Marcus Aurelius, Epictetus, Seneca), then pivot to the viewer.",
+   "example": "In 300 BC, a wealthy merchant named Zeno lost everything in one shipwreck—and that loss built Stoicism.",
+   "fails_when": "Avoid textbook biography dumps. Move to 'how this hits your life' inside 15 seconds.",
+   "match": [
+    "\\b(marcus aurelius|epictetus|seneca|zeno|aristotle|socrates)\\b",
+    "\\bin \\d+ (bc|ad|ce)\\b",
+    "\\bimagine you were\\b"
+   ]
+  },
+  {
+   "id": "nature-wildlife-parallel",
+   "name": "Nature/Wildlife Parallel",
+   "shape": "Start on a sharp survival behavior from nature (eagle, wolf, lion, bamboo, ant), then bridge directly to human psychology.",
+   "example": "An eagle never fights crows at ground level—it climbs until the thinner air silences them.",
+   "fails_when": "Avoid cliché quotes with no biological or behavioral detail.",
+   "match": [
+    "\\b(eagle|wolf|wolves|lion|bamboo|cheetah|ant|oak tree|predator)\\b",
+    "\\bin nature\\b",
+    "\\bat \\d+,?\\d* feet\\b"
+   ]
+  },
+  {
+   "id": "neuro-mechanism-flip",
+   "name": "Neuro/Dopamine Myth-Bust",
+   "shape": "Relieve false guilt ('You are not lazy'), name the real brain/body mechanism (dopamine baseline, sleep inertia, cortisol), promise the fix.",
+   "example": "You're not lazy. Your brain's dopamine baseline is overstimulated—and forcing harder makes it worse.",
+   "fails_when": "Never speak as a fake doctor or diagnose viewers. Frame as educational neuroscience research.",
+   "match": [
+    "\\byou('re| are) not lazy\\b",
+    "\\b(dopamine|cortisol|circadian|sleep inertia|prefrontal|willpower|overstimulated)\\b",
+    "\\bneuroscience (shows|research)\\b"
+   ]
+  },
+  {
+   "id": "question-mirror",
+   "name": "Question Mirror",
+   "shape": "Mirror the viewer's exact hidden contradiction in plain spoken words.",
+   "example": "Why can you scroll for 3 hours straight, yet 5 minutes of real work feels exhausting?",
+   "fails_when": "Do not answer the question inside the hook line itself.",
+   "match": [
+    "\\bwhy can you\\b.*\\byet\\b|\\bbut\\b",
+    "\\bever notice how\\b",
+    "\\bhow is it that\\b"
+   ]
+  },
+  {
+   "id": "ranking-result-tease",
+   "name": "Tier/Ranking Result Tease",
+   "shape": "Flash the ranking framework or top count early while withholding the counterintuitive #1 spot until the payoff.",
+   "example": "I ranked 5 common morning habits by science—and the #1 energy killer isn't caffeine.",
+   "fails_when": "Withhold #1 honestly; never clickbait a boring winner.",
+   "match": [
+    "\\branked\\b",
+    "\\btier list\\b",
+    "\\b#1\\b",
+    "\\bworst to best\\b"
+   ]
+  },
+  {
+   "id": "hindi-direct-consequence",
+   "name": "Hindi Direct Consequence (Hinglish)",
+   "shape": "Direct Hindi/Hinglish second-person truth or warning with concrete time/habit stakes (तुम/आप).",
+   "example": "आलस तुम्हारी समस्या नहीं है — तुम्हारा दिमाग overstimulated है।",
+   "fails_when": "Never open with नमस्ते/स्वागत है or stiff Sanskritized prose.",
+   "match": [
+    "(अगर|आलस|दिमाग|तुम्हारा|तुम्हारी|आपका|आपकी).*(नहीं|बर्बाद|रुक|असली|सिर्फ|डिसिप्लिन|focus|discipline|dopamine)",
+    "(क्यों|कैसे).*(है|होता|रहती)\\??"
+   ]
+  },
+  {
+   "id": "gujarati-dignity-hook",
+   "name": "Gujarati Dignity & Habit Hook (Gujlish)",
+   "shape": "Warm, sharp Gujarati/Gujlish line pairing direct 'તમે/તમારું' stakes with a proverb-level contrast.",
+   "example": "તમે આળસુ નથી… તમારું મગજ થાકી ગયું છે!",
+   "fails_when": "Never open with નમસ્તે/સ્વાગત છે or awkward word-for-word translation.",
+   "match": [
+    "(તમે|તમારો|તમારું|તમારી|આ 1|આ એક).*(નથી|બગાડે|થાક|ફોકસ|મગજ|આદત|ટેવ|નિયમ)",
+    "(કેમ|કેવી રીતે).*(છે|થાય|લાગે)\\??"
    ]
   }
  ]

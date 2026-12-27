@@ -2,20 +2,49 @@ import datetime
 import json
 import logging
 import re
-import statistics
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from google import genai
-from google.genai import types
+try:
+    from google import genai
+    from google.genai import types
+except Exception:  # pragma: no cover - allows offline/minimal test environments
+    genai = None
+    types = None
 
 import config
+from growth.analytics_feedback import load_feedback_summary
 from growth.model_resolver import call_gemini_resilient
 from youtube.auth import YouTubeAuth
 
 logger = logging.getLogger(__name__)
+
+_TITLE_STOPWORDS = frozenset({
+    "the", "a", "an", "to", "of", "in", "on", "for", "and", "or",
+    "is", "it", "at", "by", "be", "as", "with", "that", "this",
+    "your", "you", "my", "our",
+    "shorts", "short", "video", "youtube", "reels",
+})
+
+SHORTS_NARRATIVE_ARCHETYPES: List[str] = [
+    "Stop/Negative Warning",
+    "Identity/Contrarian Callout",
+    "Numbered Specificity",
+    "Biological/Nature Curiosity",
+    "Direct Consequence Story",
+    "Seamless Loop Paradox",
+]
+
+LONG_FORM_NARRATIVE_ARCHETYPES: List[str] = [
+    "Historical Parable",
+    "Myth-Bust",
+    "Tier/Ranking",
+    "Protocol Breakdown",
+    "Nature Parallel",
+    "Hindi Couplet + Case",
+]
 
 
 def _parse_iso_duration_sec(duration_str: str) -> int:
@@ -45,17 +74,90 @@ def _detect_lang_code(title: str, lang_hint: Optional[str] = None) -> str:
     return "en"
 
 
+def _normalize_title_text(title: str) -> str:
+    """Lowercases, removes hashtags and punctuation while preserving Unicode/Indic matras."""
+    if not title:
+        return ""
+    cleaned = re.sub(r"#\S+", " ", str(title).lower())
+    cleaned = re.sub(r"[*_~`|•—–\-:;,.!?()\[\]{}\"'/\\<>+=@$%^&]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _tokenize_title(title: str) -> Set[str]:
+    """Tokenizes a normalized title for fuzzy Jaccard clustering (Unicode-safe for EN/HI/GU)."""
+    norm = _normalize_title_text(title)
+    if not norm:
+        return set()
+    tokens = {t for t in norm.split(" ") if t and t not in _TITLE_STOPWORDS}
+    return tokens or set(norm.split(" "))
+
+
+def _title_similarity(title_a: str, title_b: str) -> float:
+    """Computes normalized token Jaccard similarity between two titles."""
+    norm_a = _normalize_title_text(title_a)
+    norm_b = _normalize_title_text(title_b)
+    if not norm_a or not norm_b:
+        return 0.0
+    if norm_a == norm_b:
+        return 1.0
+    toks_a = _tokenize_title(title_a)
+    toks_b = _tokenize_title(title_b)
+    if not toks_a or not toks_b:
+        return 0.0
+    intersection = len(toks_a & toks_b)
+    union = len(toks_a | toks_b)
+    return intersection / union if union else 0.0
+
+
+def _cluster_saturated_titles(
+    titles: List[str],
+    similarity_threshold: float = 0.65,
+    max_titles: int = 25,
+) -> Tuple[List[str], int]:
+    """
+    Groups near-duplicate titles using normalized token Jaccard similarity >= threshold.
+    Returns (representative_saturated_titles, duplicate_extra_uploads_count).
+    """
+    clusters: List[List[str]] = []
+    for raw in titles:
+        t = str(raw or "").strip()
+        if not t:
+            continue
+        placed = False
+        for cluster in clusters:
+            if _title_similarity(t, cluster[0]) >= similarity_threshold:
+                cluster.append(t)
+                placed = True
+                break
+        if not placed:
+            clusters.append([t])
+
+    dup_clusters = [c for c in clusters if len(c) >= 2]
+    dup_clusters.sort(key=len, reverse=True)
+
+    representatives: List[str] = []
+    extra_uploads = 0
+    for cluster in dup_clusters[:max_titles]:
+        rep = Counter(cluster).most_common(1)[0][0]
+        representatives.append(rep)
+    for cluster in dup_clusters:
+        extra_uploads += len(cluster) - 1
+
+    return representatives, extra_uploads
+
+
 class GrowthEngine:
     """
     Autonomous Channel Growth, Watch-Hours & Self-Evolution Engine.
     Analyzes live YouTube channel performance (Data API v3 + YouTube Analytics v2 when authorized),
-    links runs to scripts/hooks, diagnoses what drives views, likes & watch time vs zero-view flops,
-    and feeds concrete data-backed rules back into content generation.
+    links runs to scripts/hooks/archetypes, detects near-duplicate saturation via fuzzy clustering,
+    and feeds concrete 2026 retention/satisfaction/packaging rules back into content generation.
     """
 
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or config.GEMINI_API_KEY
         self.memory_file = config.OUTPUT_DIR / "channel_growth.json"
+        self.feedback_file = config.OUTPUT_DIR / "analytics_feedback.json"
         self.last_channel_overview: Dict[str, Any] = {}
         self.last_analytics_source: str = "baseline"
         self.client = (
@@ -66,7 +168,7 @@ class GrowthEngine:
                     retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             )
-            if self.api_key
+            if (self.api_key and genai is not None and types is not None)
             else None
         )
 
@@ -81,45 +183,49 @@ class GrowthEngine:
             except Exception as e:
                 logger.warning(f"Failed to read growth memory: {e}")
 
-        # Default foundational baseline rules for adult motivation & health/fitness
+        # Default foundational baseline rules aligned with 2025-2026 YouTube norms
         return {
             "total_videos_analyzed": 0,
             "analytics_source": "baseline",
             "best_performing_hook_styles": [
-                "Plain-Spoken Relatable Paradox (e.g., 'Stop letting small things steal your peace')",
-                "Concrete 1-Number Curiosity Gap (e.g., 'The 1 habit keeping you exhausted all day')",
-                "High-Stakes Actionable Contrast (e.g., 'Why forcing motivation fails within 72 hours')",
+                "Stop/Negative Warning (e.g., 'Stop checking your phone in the first 10 minutes')",
+                "Identity/Contrarian Callout (e.g., 'Motivation is lying to you — discipline runs on friction')",
+                "Numbered Specificity (e.g., '3 Stoic rules Marcus Aurelius used when angry')",
+                "Biological/Nature Curiosity (e.g., 'An eagle ignores crows at ground level — here is why')",
             ],
             "peak_engagement_themes": [
                 "Stoic calm under daily stress and emotional control",
-                "Clear, relatable hydration, sleep, and morning focus science",
-                "Practical financial self-control and apex focus habits",
+                "Evidence-based sleep, hydration, dopamine, and morning focus habits",
+                "Living nature & wildlife resilience metaphors for human discipline",
             ],
             "key_retention_rules": [
-                "Open in the first 2.5 seconds with 'you' and concrete personal stakes — zero abstract jargon.",
-                "Use 5-6 rapid visual scene cuts (3.0-4.5s each) matching spoken beats.",
-                "End on a loop connector so the final line flows back into the opening hook (>100% APV).",
+                "Target 70%+ VVSA: frame 0 IS the hook — zero pre-roll, zero 'Hey guys', zero logo bumper.",
+                "Pacing: visual change every 1.5-2.0s; trim TTS silence gaps >150ms; cap runtime <=58s (safety margin under 60s Content ID rule).",
+                "End on a grammatical/conceptual seamless loop bridge into line 1 (target >100% APV, no 'subscribe!' outro).",
             ],
             "long_form_watch_hour_rules": [
-                "Write specific curiosity-driven titles (<60 chars, no generic 'Masterclass Guide' repetition).",
-                "Open with immediate stakes in seconds 0-15 before introducing any framework.",
-                "Insert a curiosity re-hook every chapter ('But here is the trap 90% miss...') to hold watch time.",
+                "Title sweet spot 30-50 chars, Sentence/Title Case (NO ALL CAPS), curiosity gap + honest promise alignment.",
+                "Execute 3-job 0-30s hook: confirm title promise, lock stakes, open curiosity loop.",
+                "Insert pattern interrupts every 45-90s, valid chapters (00:00, >=3, >=10s), and a session binge-bridge outro.",
             ],
             "winning_title_patterns": [
-                "Short emotional truth + #Shorts (<45 chars)",
-                "Specific single number hook (e.g. '1 Habit', '72-Hour Rule')",
+                "Curiosity gap or specific number (<50 chars, Sentence/Title Case, no ALL CAPS)",
+                "Why [Common Habit] Fails (And What Works)",
             ],
             "underperforming_patterns_to_avoid": [
-                "Never repeat previously uploaded or fallback titles.",
-                "Avoid overly academic 'Glitch' buzzword titles that feel clinical or repetitive.",
+                "Never repeat or closely paraphrase previously uploaded or fallback titles.",
+                "Avoid generic mass-produced templates, fake doctor/expert personas, or abstract 'Glitch' buzzwords.",
+                "Avoid ALL CAPS clickbait titles on education/mindset videos.",
             ],
+            "recommended_next_topics": [],
+            "archetype_usage": {},
             "saturated_titles": [],
-            "optimal_shorts_duration_sec": "28-42",
+            "optimal_shorts_duration_sec": "28-45",
             "growth_score": 100,
         }
 
     def _collect_local_run_metadata(self) -> Dict[str, Dict[str, Any]]:
-        """Maps uploaded YouTube video_ids to local script/package metadata across all runs."""
+        """Maps uploaded YouTube video_ids to rich local script/package/packaging metadata across all runs."""
         id_map: Dict[str, Dict[str, Any]] = {}
         for summary_file in sorted(config.OUTPUT_DIR.glob("run_*/summary.json"), reverse=True):
             run_dir = summary_file.parent
@@ -140,25 +246,37 @@ class GrowthEngine:
 
             base_topic = data.get("topic") or pkg_data.get("topic") or ""
             theme_cat = data.get("theme_category") or pkg_data.get("theme_category") or ""
+            shared_hook_arch = data.get("hook_archetype") or pkg_data.get("hook_archetype") or ""
+            shared_narr_arch = data.get("narrative_archetype") or pkg_data.get("narrative_archetype") or ""
+            shared_variant_style = data.get("variant_style") or pkg_data.get("variant_style") or ""
+            shared_ab_variants = data.get("ab_variants") or []
+            shared_duration = data.get("duration_sec")
 
             # 1. Legacy single Short summary
             upload_res = data.get("upload_result")
             if isinstance(upload_res, dict) and upload_res.get("video_id"):
                 scenes = pkg_data.get("scenes", []) if isinstance(pkg_data, dict) else []
                 hook_line = scenes[0].get("narration", "") if scenes else ""
+                dur = upload_res.get("duration_sec") or shared_duration
                 id_map[upload_res["video_id"]] = {
                     "topic": base_topic or data.get("title", ""),
                     "theme_category": theme_cat,
-                    "lang": "en",
+                    "lang": data.get("lang", "en"),
                     "format": "short",
                     "hook_line": hook_line,
                     "scene_count": len(scenes),
+                    "hook_archetype": shared_hook_arch,
+                    "narrative_archetype": shared_narr_arch,
+                    "variant_style": shared_variant_style,
+                    "duration_sec": dur,
+                    "ab_variants": shared_ab_variants,
                 }
 
             # 2. Trilingual Shorts (EN, HI, GU)
             yt_dict = data.get("youtube")
             if isinstance(yt_dict, dict):
                 lang_key_map = {"en": "english", "hi": "hindi", "gu": "gujarati"}
+                durations_map = data.get("durations_sec", {}) if isinstance(data.get("durations_sec"), dict) else {}
                 for lc, res in yt_dict.items():
                     if isinstance(res, dict) and res.get("video_id"):
                         l_pkg = pkg_data.get(lang_key_map.get(lc, ""), {}) if isinstance(pkg_data, dict) else {}
@@ -171,6 +289,11 @@ class GrowthEngine:
                             "format": "short",
                             "hook_line": hook_line,
                             "scene_count": len(scenes),
+                            "hook_archetype": res.get("hook_archetype") or l_pkg.get("hook_archetype") or shared_hook_arch,
+                            "narrative_archetype": res.get("narrative_archetype") or l_pkg.get("narrative_archetype") or shared_narr_arch,
+                            "variant_style": res.get("variant_style") or shared_variant_style,
+                            "duration_sec": res.get("duration_sec") or durations_map.get(lc) or shared_duration,
+                            "ab_variants": res.get("ab_variants") or shared_ab_variants,
                         }
 
             # 3. Standard 16:9 Landscape Video
@@ -181,10 +304,15 @@ class GrowthEngine:
                     id_map[v_up["video_id"]] = {
                         "topic": base_topic or yt_vid.get("title", ""),
                         "theme_category": theme_cat or "long_form",
-                        "lang": "en",
+                        "lang": yt_vid.get("lang", "en"),
                         "format": "long",
                         "hook_line": "",
-                        "scene_count": 0,
+                        "scene_count": int(yt_vid.get("scene_count") or 0),
+                        "hook_archetype": yt_vid.get("hook_archetype") or shared_hook_arch,
+                        "narrative_archetype": yt_vid.get("narrative_archetype") or shared_narr_arch,
+                        "variant_style": yt_vid.get("variant_style") or shared_variant_style,
+                        "duration_sec": yt_vid.get("duration_sec") or shared_duration,
+                        "ab_variants": yt_vid.get("ab_variants") or shared_ab_variants,
                     }
 
         return id_map
@@ -353,6 +481,10 @@ class GrowthEngine:
                         "subscribers_gained": subs_gained,
                         "topic": meta.get("topic", ""),
                         "hook_line": meta.get("hook_line", ""),
+                        "hook_archetype": meta.get("hook_archetype", ""),
+                        "narrative_archetype": meta.get("narrative_archetype", ""),
+                        "variant_style": meta.get("variant_style", ""),
+                        "ab_variants": meta.get("ab_variants", []),
                     })
 
             return enriched
@@ -365,7 +497,7 @@ class GrowthEngine:
             ]
 
     def _summarize_analytics(self, analytics: List[dict]) -> Dict[str, Any]:
-        """Aggregates deterministic channel metrics, language winners, format ROI, and duplicate saturation."""
+        """Aggregates deterministic channel metrics, language winners, format ROI, archetype usage, and fuzzy saturation."""
         total = len(analytics)
         total_views = sum(v.get("views", 0) for v in analytics)
         total_likes = sum(v.get("likes", 0) for v in analytics)
@@ -390,9 +522,9 @@ class GrowthEngine:
             }
 
         # Shorts duration sweet spot
-        buckets = {"under_30s": [], "30_to_45s": [], "46_to_65s": []}
+        buckets: Dict[str, List[int]] = {"under_30s": [], "30_to_45s": [], "46_to_65s": []}
         for s in shorts:
-            d = s.get("duration_sec", 0)
+            d = s.get("duration_sec", 0) or 0
             if 0 < d < 30:
                 buckets["under_30s"].append(s.get("views", 0))
             elif 30 <= d <= 45:
@@ -407,10 +539,21 @@ class GrowthEngine:
         best_bucket = max(bucket_avgs, key=lambda k: bucket_avgs[k]) if any(bucket_avgs.values()) else "30_to_45s"
         dur_map = {"under_30s": "20-29", "30_to_45s": "30-42", "46_to_65s": "45-55"}
 
-        # Detect duplicate/saturated titles uploaded repeatedly
-        title_counts = Counter(v.get("title", "").strip() for v in analytics if v.get("title", "").strip())
-        saturated_titles = [t for t, c in title_counts.most_common(25) if c >= 2]
-        duplicate_extra_uploads = sum(c - 1 for c in title_counts.values() if c >= 2)
+        # Detect duplicate/near-duplicate saturated titles via normalized Jaccard similarity >= 0.65
+        all_titles = [v.get("title", "").strip() for v in analytics if v.get("title", "").strip()]
+        saturated_titles, duplicate_extra_uploads = _cluster_saturated_titles(
+            all_titles,
+            similarity_threshold=0.65,
+            max_titles=25,
+        )
+
+        # Track archetype usage counts so content rotation defeats Inauthentic Content repetition
+        archetype_counts: Counter = Counter()
+        for v in analytics:
+            for key in ("narrative_archetype", "hook_archetype"):
+                val = str(v.get(key) or "").strip()
+                if val:
+                    archetype_counts[val] += 1
 
         # Rank top performers by weighted impact (views + likes + comments + watch time)
         scored = sorted(
@@ -433,6 +576,7 @@ class GrowthEngine:
                 "likes": v.get("likes", 0),
                 "comments": v.get("comments", 0),
                 "watch_minutes": v.get("watch_minutes", 0.0),
+                "narrative_archetype": v.get("narrative_archetype", ""),
             }
             for v in scored[:12]
             if v.get("views", 0) > 0
@@ -443,8 +587,9 @@ class GrowthEngine:
         underperformers = []
         for v in reversed(scored):
             t = v.get("title", "").strip()
-            if t and t not in seen_flop_titles and v.get("views", 0) <= 1:
-                seen_flop_titles.add(t)
+            norm_t = _normalize_title_text(t)
+            if t and norm_t not in seen_flop_titles and v.get("views", 0) <= 1:
+                seen_flop_titles.add(norm_t)
                 underperformers.append({
                     "title": t,
                     "format": v.get("format", "short"),
@@ -481,7 +626,43 @@ class GrowthEngine:
             "saturated_titles": saturated_titles,
             "top_performers": top_performers,
             "underperformers": underperformers,
+            "archetype_usage": dict(archetype_counts),
         }
+
+    def recommend_next_archetype(self, content_format: str = "shorts", memory: Optional[dict] = None) -> str:
+        """
+        Selects the least-recently-used / least-used narrative archetype for rotation
+        to prevent repetitive template patterns under YouTube's Inauthentic Content policy.
+        """
+        mem = memory if isinstance(memory, dict) else self.load_growth_memory()
+        pool = LONG_FORM_NARRATIVE_ARCHETYPES if content_format == "long" else SHORTS_NARRATIVE_ARCHETYPES
+        usage = mem.get("archetype_usage", {}) if isinstance(mem.get("archetype_usage"), dict) else {}
+        return min(pool, key=lambda arch: (int(usage.get(arch, 0)), pool.index(arch)))
+
+    def _load_evolution_hooks(self) -> List[str]:
+        """Reads optional mutated hook formulas from evolution_journal.json without hard coupling."""
+        journal_path = config.OUTPUT_DIR / "evolution_journal.json"
+        if not journal_path.exists():
+            return []
+        try:
+            data = json.loads(journal_path.read_text(encoding="utf-8"))
+            hooks = data.get("mutated_hook_formulas", [])
+            if isinstance(hooks, list):
+                return [
+                    str(h) for h in hooks
+                    if h and "royal enfield" not in str(h).lower() and "chamunda" not in str(h).lower()
+                ]
+        except Exception:
+            pass
+        return []
+
+    def _load_feedback_safe(self) -> Dict[str, Any]:
+        """Loads analytics_feedback.json summary cleanly when available."""
+        feedback_path = getattr(self, "feedback_file", config.OUTPUT_DIR / "analytics_feedback.json")
+        try:
+            return load_feedback_summary(Path(feedback_path))
+        except Exception:
+            return {"total_recorded": 0, "top_topics": [], "top_archetypes": []}
 
     def evolve_channel_strategy(self, force: bool = False, cache_hours: float = 4.0) -> dict:
         """
@@ -506,6 +687,7 @@ class GrowthEngine:
 
         digest = self._summarize_analytics(analytics)
         stats = digest["channel_stats"]
+        feedback = self._load_feedback_safe()
         objective_score = min(
             999,
             100
@@ -522,9 +704,9 @@ class GrowthEngine:
         )
 
         evolved_insights: Optional[dict] = None
-        if self.client:
+        if self.client and types is not None:
             prompt = f"""
-You are a senior YouTube Algorithm, Retention & Packaging Strategist.
+You are a senior YouTube Algorithm, Retention & Packaging Strategist (2026 standards).
 Analyze real channel telemetry from '{self.last_channel_overview.get("channel_title", "our YouTube channel")}':
 
 CHANNEL METRICS DIGEST:
@@ -539,25 +721,31 @@ SHORTS DURATION BUCKETS (Avg views by length):
 TOP PERFORMING VIDEOS (Winners in views/likes/watch-time):
 {json.dumps(digest["top_performers"], indent=2, ensure_ascii=False)}
 
+STUDIO FEEDBACK SIGNALS (CTR/Retention/VVSA/APV):
+{json.dumps({k: feedback.get(k) for k in ("total_recorded", "top_topics", "top_archetypes", "avg_vvsa_percent", "avg_apv_percent")}, indent=2, ensure_ascii=False)}
+
 LOW / ZERO-VIEW SAMPLE (Diagnose why these got ignored):
 {json.dumps(digest["underperformers"][:8], indent=2, ensure_ascii=False)}
 
-DUPLICATED / SATURATED TITLES TO STRICTLY BAN:
+DUPLICATED / NEAR-DUPLICATE SATURATED TITLES TO STRICTLY BAN:
 {json.dumps(digest["saturated_titles"][:12], indent=2, ensure_ascii=False)}
 
 PREVIOUS STRATEGY MEMORY:
 {json.dumps({k: memory.get(k) for k in ("best_performing_hook_styles", "peak_engagement_themes", "key_retention_rules", "underperforming_patterns_to_avoid")}, indent=2, ensure_ascii=False)}
 
-Objective: Maximize TOTAL WATCH HOURS, VIEWS, LIKES, and SUBSCRIBERS on the next Shorts (EN, HI, GU) AND 16:9 Landscape videos.
-Look closely at why top performers won (plain relatable hooks, clear human benefit, punchy Hindi/English curiosity) vs why many videos got 0 views (repetitive generic 'Masterclass Guide' or abstract 'Glitch' buzzwords and duplicate uploads).
+Objective: Maximize VVSA (>70%), APV (>100% seamless loop on Shorts), satisfaction-weighted watch hours, session contribution, and subscribers on EN/HI/GU Shorts AND 16:9 Landscape videos.
+Follow 2026 rules:
+- Rotate narrative archetypes to avoid Inauthentic Content repetition.
+- Long-form titles: 30-50 chars, NO ALL CAPS, honest curiosity gap.
+- Shorts: <=58s safe duration, 0-1.5s cold open, loop bridge ending.
 
 Respond ONLY with valid JSON matching this schema:
 {{
   "best_performing_hook_styles": ["3 concrete winning opening hook formulas"],
   "peak_engagement_themes": ["3 highest-upside topic angles based on top winners"],
-  "key_retention_rules": ["3 specific Shorts retention rules for >100% APV and likes"],
-  "long_form_watch_hour_rules": ["3 specific 16:9 video rules for higher CTR and multi-minute watch hours"],
-  "winning_title_patterns": ["3 specific high-CTR title templates (<55 chars, zero fluff)"],
+  "key_retention_rules": ["3 specific Shorts retention rules for >70% VVSA and >100% APV"],
+  "long_form_watch_hour_rules": ["3 specific 16:9 video rules for higher CTR and satisfaction-weighted watch hours"],
+  "winning_title_patterns": ["3 specific high-CTR title templates (30-50 chars, no ALL CAPS)"],
   "underperforming_patterns_to_avoid": ["3 concrete mistakes/words/topics to STOP using immediately"],
   "recommended_next_topics": ["3 fresh, specific, unrepeated video topic ideas ready for next upload"]
 }}
@@ -580,6 +768,12 @@ Respond ONLY with valid JSON matching this schema:
             except Exception as e:
                 logger.info(f"ℹ️ Gemini growth synthesis fallback ({e}); persisting statistical telemetry directly.")
 
+        # Merge analytics_feedback top_topics cleanly without duplicates
+        next_topics: List[str] = list((evolved_insights or {}).get("recommended_next_topics") or memory.get("recommended_next_topics") or [])
+        for ft in feedback.get("top_topics", []):
+            if ft and all(_title_similarity(ft, existing) < 0.65 for existing in next_topics):
+                next_topics.append(ft)
+
         updated_memory = {
             **memory,
             **(evolved_insights or {}),
@@ -591,6 +785,8 @@ Respond ONLY with valid JSON matching this schema:
             "optimal_shorts_duration_sec": digest["optimal_shorts_duration_sec"],
             "top_performers": digest["top_performers"][:8],
             "saturated_titles": digest["saturated_titles"],
+            "archetype_usage": digest.get("archetype_usage", {}),
+            "recommended_next_topics": next_topics[:8],
             "growth_score": objective_score,
             "last_analyzed_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "last_analyzed_ts": time.time(),
@@ -607,15 +803,23 @@ Respond ONLY with valid JSON matching this schema:
         return updated_memory
 
     def get_saturated_titles(self) -> List[str]:
-        """Returns normalized list of duplicated/previously saturated channel titles to block reuse."""
+        """Returns normalized list of duplicated/near-duplicate saturated channel titles to block reuse."""
         memory = self.load_growth_memory()
         return list(memory.get("saturated_titles", []))
 
     def get_growth_prompt_context(self, content_format: str = "shorts") -> str:
-        """Formats live learned YouTube insights into concise actionable rules for ScriptGenerator."""
+        """Formats live learned YouTube insights, archetype rotation & 2026 rules for ScriptGenerator."""
         memory = self.load_growth_memory()
         stats = memory.get("channel_stats", {})
-        hooks = "\n".join([f"  • {h}" for h in memory.get("best_performing_hook_styles", [])[:4]])
+        feedback = self._load_feedback_safe()
+        evo_hooks = self._load_evolution_hooks()
+
+        merged_hooks = list(memory.get("best_performing_hook_styles", []))
+        for eh in evo_hooks[:2]:
+            if eh not in merged_hooks:
+                merged_hooks.append(eh)
+
+        hooks = "\n".join([f"  • {h}" for h in merged_hooks[:5]])
         themes = "\n".join([f"  • {t}" for t in memory.get("peak_engagement_themes", [])[:4]])
         rules_key = "long_form_watch_hour_rules" if content_format == "long" else "key_retention_rules"
         rules_list = memory.get(rules_key) or memory.get("key_retention_rules", [])
@@ -627,18 +831,53 @@ Respond ONLY with valid JSON matching this schema:
         )
         saturated = "\n".join([f"  - {t}" for t in memory.get("saturated_titles", [])[:10]])
 
+        next_arch = self.recommend_next_archetype(content_format=content_format, memory=memory)
+
+        # Combine memory recommended_next_topics + analytics_feedback top_topics
+        rec_topics: List[str] = []
+        for t in list(memory.get("recommended_next_topics", [])) + list(feedback.get("top_topics", [])):
+            if t and t not in rec_topics:
+                rec_topics.append(t)
+        rec_topics_txt = "\n".join([f"  → {t}" for t in rec_topics[:5]])
+
         telemetry_line = (
             f"Analyzed {stats.get('total_videos_analyzed', 0)} videos | "
             f"Avg Views: Shorts={stats.get('shorts_avg_views', 0)}, Long={stats.get('long_avg_views', 0)} | "
             f"Est. Watch Hours={stats.get('estimated_watch_hours', 0)}h | "
-            f"Target Shorts Length={memory.get('optimal_shorts_duration_sec', '30-42')}s"
+            f"Target Shorts Length={memory.get('optimal_shorts_duration_sec', '28-45')}s"
             if stats
             else "Using baseline channel optimization rules"
         )
 
         sections = [
             f"ALGORITHMIC CHANNEL PERFORMANCE INTELLIGENCE ({telemetry_line}):",
+            f"RECOMMENDED NEXT NARRATIVE ARCHETYPE (rotate to avoid template fatigue): {next_arch}",
         ]
+        if content_format == "long":
+            sections.append(
+                "2026 LONG-FORM PACKAGING & RETENTION DIRECTIVES:\n"
+                "  • Title length: 30-50 chars, Sentence/Title Case (NO ALL CAPS), honest curiosity gap.\n"
+                "  • Satisfaction > raw watch time: deliver the promised mechanism clearly with zero padding.\n"
+                "  • 0-30s 3-job hook + 45-90s pattern interrupts + next-video binge bridge outro."
+            )
+        else:
+            sections.append(
+                "2026 SHORTS RETENTION & COMPLIANCE DIRECTIVES:\n"
+                "  • Target >70% VVSA: frame 0 IS the hook (zero greeting, zero logo bumper).\n"
+                "  • Seamless loop bridge: end line flows grammatically back into line 1 (>100% APV).\n"
+                "  • Hard duration safety cap: <=58s total runtime (avoid >60s Content ID global block)."
+            )
+        if feedback.get("total_recorded", 0) > 0:
+            fb_bits = [f"recorded={feedback['total_recorded']}"]
+            if feedback.get("avg_vvsa_percent") is not None:
+                fb_bits.append(f"avg_vvsa={feedback['avg_vvsa_percent']}%")
+            if feedback.get("avg_apv_percent") is not None:
+                fb_bits.append(f"avg_apv={feedback['avg_apv_percent']}%")
+            if feedback.get("top_archetypes"):
+                fb_bits.append(f"top_archetypes={', '.join(feedback['top_archetypes'])}")
+            sections.append(f"STUDIO FEEDBACK LOOP ({', '.join(fb_bits)})")
+        if rec_topics_txt:
+            sections.append(f"Recommended Next Topics:\n{rec_topics_txt}")
         if top_wins:
             sections.append(f"Proven Top Channel Performers (learn their plain relatable pull):\n{top_wins}")
         if hooks:
@@ -654,3 +893,4 @@ Respond ONLY with valid JSON matching this schema:
             sections.append(f"BANNED SATURATED TITLES (NEVER repeat or closely paraphrase):\n{saturated}")
 
         return "\n\n".join(sections)
+
