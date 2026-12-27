@@ -180,56 +180,89 @@ class SocialManager:
 
         console.print(table)
 
+    def _adapt_caption_for_platform(self, raw_caption: str, platform: str) -> Dict[str, Any]:
+        """Adapts caption per platform via platform_adapter with clean local fallback."""
+        try:
+            from syndication.platform_adapter import adapt_caption
+            return adapt_caption(raw_caption, platform)
+        except ImportError:
+            import re
+            cleaned = re.sub(r"#(?:shorts|youtubeshorts)\b", "", raw_caption, flags=re.IGNORECASE)
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+            if platform == "whatsapp_status":
+                cleaned = re.sub(r"#\w+", "", cleaned)
+                cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()[:140]
+            return {"caption": cleaned, "ai_disclosure_required": False}
+
     # --------------------------------------------------------------------------
     # 2. AUTONOMOUS MULTI-PLATFORM PUBLISHING
     # --------------------------------------------------------------------------
     def publish_single_media(self, media_path: Path, caption: Optional[str] = None) -> Dict[str, Any]:
         """
-        Publishes a single image or video across Instagram, Facebook, and WhatsApp Stories autonomously.
+        Publishes a single image or video across Instagram, Facebook, and WhatsApp autonomously,
+        adapting captions per platform so YouTube tags (#Shorts) never leak.
         """
         if not media_path.exists():
             return {"status": "FAILED", "reason": "Media file not found"}
 
         if not caption:
-            caption = f"🔥 {media_path.stem.replace('_', ' ').title()}\n\n#DailyGrowth #Discipline #Mindset #Shorts"
+            caption = f"🔥 {media_path.stem.replace('_', ' ').title()}\n\n#DailyGrowth #Discipline #Mindset"
+
+        is_video = media_path.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+        ig_action = "publish_reel" if is_video else "publish_photo"
+        fb_action = "publish_reel" if is_video else "publish_photo"
+
+        ig_meta = self._adapt_caption_for_platform(caption, "instagram_reels" if is_video else "instagram_stories")
+        fb_meta = self._adapt_caption_for_platform(caption, "facebook_reels" if is_video else "facebook_feed")
+        wa_meta = self._adapt_caption_for_platform(caption, "whatsapp_status")
+
+        ig_caption = ig_meta.get("caption", caption)
+        fb_caption = fb_meta.get("caption", caption)
+        wa_caption = wa_meta.get("caption", caption)
 
         console.print(Panel(
             f"[bold green]🚀 Publishing Media to Social Channels[/bold green]\n"
             f"[cyan]File:[/cyan] {media_path.name} ({media_path.stat().st_size / 1024 / 1024:.1f} MB)\n"
-            f"[cyan]Caption:[/cyan] {caption[:70]}...",
+            f"[cyan]Caption:[/cyan] {ig_caption[:70]}...",
             border_style="green"
         ))
 
         results = {}
 
         # 1. Instagram
-        logger.info(f"📸 [Instagram] Publishing {media_path.name}...")
+        logger.info(f"📸 [Instagram] Publishing {media_path.name} ({ig_action})...")
         try:
-            ig_res = self.api_uploader.post_instagram_direct(media_path, caption)
+            ig_res = self.api_uploader.post_instagram_direct(media_path, ig_caption)
+            used_ig_action = ig_action
             if ig_res.get("status") != "PUBLISHED":
                 logger.info(f"📸 [Instagram Browser Fallback] Publishing {media_path.name}...")
-                ig_res = self.uploader.post_instagram_reel(media_path, caption)
+                ig_res = self.uploader.post_instagram_reel(media_path, ig_caption)
+                used_ig_action = "publish_reel" if is_video else "publish_photo"
             results["instagram"] = ig_res
-            self.log_event("instagram", "publish_story", ig_res.get("status", "SUCCESS"), media_path.name)
-            console.print(f"  📸 Instagram: [green]{ig_res.get('status')}[/green]")
+            ig_status = ig_res.get("status") or "UNKNOWN"
+            self.log_event("instagram", used_ig_action, ig_status, media_path.name)
+            console.print(f"  📸 Instagram: [green]{ig_status}[/green]")
         except Exception as e:
             results["instagram"] = {"status": "FAILED", "reason": str(e)}
+            self.log_event("instagram", ig_action, "FAILED", media_path.name, details=str(e)[:120])
             console.print(f"  📸 Instagram: [red]FAILED[/red] ({e})")
 
         time.sleep(2)
 
         # 2. Facebook
-        logger.info(f"📘 [Facebook] Publishing {media_path.name}...")
+        logger.info(f"📘 [Facebook] Publishing {media_path.name} ({fb_action})...")
         try:
-            fb_res = self.api_uploader.post_facebook_direct(media_path, caption)
+            fb_res = self.api_uploader.post_facebook_direct(media_path, fb_caption)
             if fb_res.get("status") != "PUBLISHED":
                 logger.info(f"📘 [Facebook Browser Fallback] Publishing {media_path.name}...")
-                fb_res = self.uploader.post_facebook_story(media_path, caption)
+                fb_res = self.uploader.post_facebook_story(media_path, fb_caption)
             results["facebook"] = fb_res
-            self.log_event("facebook", "publish_story", fb_res.get("status", "SUCCESS"), media_path.name)
-            console.print(f"  📘 Facebook: [green]{fb_res.get('status')}[/green]")
+            fb_status = fb_res.get("status") or "UNKNOWN"
+            self.log_event("facebook", fb_action, fb_status, media_path.name)
+            console.print(f"  📘 Facebook: [green]{fb_status}[/green]")
         except Exception as e:
             results["facebook"] = {"status": "FAILED", "reason": str(e)}
+            self.log_event("facebook", fb_action, "FAILED", media_path.name, details=str(e)[:120])
             console.print(f"  📘 Facebook: [red]FAILED[/red] ({e})")
 
         time.sleep(2)
@@ -237,15 +270,17 @@ class SocialManager:
         # 3. WhatsApp
         logger.info(f"💬 [WhatsApp] Publishing {media_path.name}...")
         try:
-            wa_res = self.api_uploader.post_whatsapp_direct(media_path, caption)
+            wa_res = self.api_uploader.post_whatsapp_direct(media_path, wa_caption)
             if wa_res.get("status") != "PUBLISHED":
                 logger.info(f"💬 [WhatsApp Browser Fallback] Publishing {media_path.name}...")
-                wa_res = self.uploader.post_whatsapp_status(media_path, caption)
+                wa_res = self.uploader.post_whatsapp_status(media_path, wa_caption)
             results["whatsapp"] = wa_res
-            self.log_event("whatsapp", "publish_status", wa_res.get("status", "SUCCESS"), media_path.name)
-            console.print(f"  💬 WhatsApp: [green]{wa_res.get('status')}[/green]")
+            wa_status = wa_res.get("status") or "UNKNOWN"
+            self.log_event("whatsapp", "publish_status", wa_status, media_path.name)
+            console.print(f"  💬 WhatsApp: [green]{wa_status}[/green]")
         except Exception as e:
             results["whatsapp"] = {"status": "FAILED", "reason": str(e)}
+            self.log_event("whatsapp", "publish_status", "FAILED", media_path.name, details=str(e)[:120])
             console.print(f"  💬 WhatsApp: [red]FAILED[/red] ({e})")
 
         # Desktop alert

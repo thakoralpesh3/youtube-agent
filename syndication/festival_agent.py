@@ -25,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import config
 from syndication.browser_uploader import BrowserUploader
-from syndication.festival_creator import ChamundaFestivalCreator
+from syndication.festival_creator import ChamundaFestivalCreator, build_story_poll_prompt
 from syndication.festival_detector import FestivalDetector, FestivalInfo
 from syndication.story_watcher import StoryWatcher
 from syndication.daily_limiter import limiter, is_social_upload_window
@@ -35,17 +35,28 @@ if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
+def _resolve_social_brand_mode(brand_mode: Optional[str] = None) -> str:
+    raw = str(brand_mode or getattr(config, "SOCIAL_BRAND_MODE", "auto") or "auto").strip().lower()
+    if raw in ("growth", "mindset", "stoic", "stoicism", "youtube", "creator", "discipline"):
+        return "growth"
+    return "chamunda"
+
+
 class FestivalSocialAgent:
     """
-    Autonomous Social Agent dedicated to Chamunda Automobile Parts & Services.
-    Runs in background on festival days and publishes festive greetings to IG, FB & WA.
+    Autonomous Social Agent supporting both Chamunda Automobile (Royal Enfield Only)
+    and Growth Mindset / Discipline modes.
+    Orchestrates festival detection (plus 2-3 day lead-time awareness), poster/video
+    generation, interactive Story poll suggestions, AI disclosure metadata, and
+    deduplicated IG/FB/WA publishing.
     """
 
-    def __init__(self, api_key: Optional[str] = None, model_name: Optional[str] = None):
+    def __init__(self, api_key: Optional[str] = None, model_name: Optional[str] = None, brand_mode: Optional[str] = None):
         self.api_key = api_key or config.GEMINI_API_KEY
         self.model_name = model_name or config.GEMINI_MODEL
+        self.brand_mode = _resolve_social_brand_mode(brand_mode)
         self.detector = FestivalDetector(api_key=self.api_key, model_name=self.model_name)
-        self.creator = ChamundaFestivalCreator(api_key=self.api_key, model_name=self.model_name)
+        self.creator = ChamundaFestivalCreator(api_key=self.api_key, model_name=self.model_name, brand_mode=self.brand_mode)
         self.story_dir = config.BASE_DIR / "Story"
         self.story_dir.mkdir(parents=True, exist_ok=True)
         self.story_watcher = StoryWatcher(story_dir=self.story_dir)
@@ -102,22 +113,31 @@ class FestivalSocialAgent:
     ) -> Dict[str, Any]:
         """
         Executes complete festival campaign:
-        1. Uploads any custom content from Story/ folder alongside generated media.
-        2. Uploads content from Story/Post folder alongside generated media (never deletes Post content).
-        3. Identifies festival (either passed or detected today).
-        4. Generates branded Royal Enfield festive poster & video.
-        5. Deploys to Instagram, Facebook, and WhatsApp.
+        1. ALWAYS uploads any manual user-dropped content in Story/ and Story/Post/
+           even if daily generated post limit has been reached.
+        2. Checks daily generated post limit before creating new AI content.
+        3. Identifies festival (plus logs 2-3 day upcoming lead-time festivals).
+        4. Generates safe-zone poster, mastered video, hook-first caption, Story Poll spec,
+           and Meta Dec 2, 2026 AI disclosure metadata.
+        5. Deploys to Instagram, Facebook, and WhatsApp without double-posting to IG.
         """
         today = datetime.date.today()
         today_str = today.strftime("%Y-%m-%d")
 
-        # Check strict daily 1-post limit for generated content
+        # 1. ALWAYS process manual user-dropped Story/ and Story/Post/ media FIRST
+        # (do NOT gate manual drops behind can_post_generated_today())
+        story_uploads = self.process_story_folder(dry_run=dry_run)
+        post_folder_uploads = self.process_post_folder(dry_run=dry_run, force=force_upload)
+
+        # Check strict daily limit for AI-generated content
         if not force_upload and not limiter.can_post_generated_today():
             logger.info(f"⏸️ [Festival Agent] Daily generated content already posted today ({today_str}). Skipping duplicate creation.")
             return {
-                "status": "SKIPPED",
+                "status": "COMPLETED" if (story_uploads or post_folder_uploads) else "SKIPPED",
                 "reason": "Daily generated post limit reached",
-                "date": today_str
+                "date": today_str,
+                "story_folder_uploads": story_uploads,
+                "post_folder_uploads": post_folder_uploads,
             }
 
         # 0. Refresh social analytics silently (respects 4h cache) so generation adapts dynamically
@@ -127,11 +147,13 @@ class FestivalSocialAgent:
         except Exception as sg_err:
             logger.debug(f"Social analytics pre-check notice: {sg_err}")
 
-        # 1. ALWAYS check and upload any waiting Story/ folder media ALONGSIDE generated content!
-        story_uploads = self.process_story_folder(dry_run=dry_run)
-
-        # 1b. ALWAYS upload from Story/Post folder ALONGSIDE generated content (never delete)!
-        post_folder_uploads = self.process_post_folder(dry_run=dry_run, force=force_upload)
+        # Log lead-time upcoming festivals (2-3 day IG Reel/Carousel advance window)
+        try:
+            upcoming_lead = self.detector.is_upcoming_festival(days_ahead=3, start_date=today)
+            for item in upcoming_lead:
+                logger.info(f"📅 [Lead-Time Alert] {item['lead_time_note']} ({item['date_str']})")
+        except Exception as lt_err:
+            logger.debug(f"Lead-time festival check notice: {lt_err}")
 
         # 2. Identify Festival
         festival = target_festival or self.detector.get_festival_for_date(today)
@@ -146,8 +168,7 @@ class FestivalSocialAgent:
             }
 
         logger.info("=" * 65)
-        logger.info(f"🎉 [FESTIVAL DETECTED] {festival.festival_name} on {festival.date_str}")
-        logger.info(f"🏍️ Campaign: Chamunda Automobile Parts & Services (Royal Enfield Only)")
+        logger.info(f"🎉 [FESTIVAL DETECTED] {festival.festival_name} on {festival.date_str} (mode={self.brand_mode})")
         logger.info("=" * 65)
 
         # 3. Check if already posted today
@@ -158,6 +179,7 @@ class FestivalSocialAgent:
                 "festival": festival.festival_name,
                 "date": today_str,
                 "story_folder_uploads": story_uploads,
+                "post_folder_uploads": post_folder_uploads,
             }
 
         # Check if an interrupted campaign checkpoint exists for today
@@ -181,17 +203,31 @@ class FestivalSocialAgent:
             except Exception:
                 pass
 
+        # Build interactive Story Poll suggestion & Meta Dec 2, 2026 AI disclosure metadata
+        story_poll = build_story_poll_prompt(festival, lang=lang, brand_mode=self.brand_mode)
+        ai_disclosure = {
+            "ai_disclosure_required": True,
+            "is_photorealistic_ai": True,
+            "has_realistic_ai_audio": False,
+            "policy_note": "Meta Dec 2, 2026: apply 'AI info' disclosure label for photorealistic AI visuals.",
+        }
+        logger.info(
+            f"📊 [Story Poll Suggestion] {story_poll['question']} | "
+            f"Options: {' / '.join(story_poll['options'])}"
+        )
+        logger.info(f"ℹ️ [AI Disclosure] {ai_disclosure['policy_note']}")
+
         if not poster_path or not video_path:
             # 3. Generate Festive Poster (Image)
             logger.info(f"📸 Generating branded festive poster for {festival.festival_name}...")
-            poster_path = self.creator.generate_poster(festival, lang=lang)
+            poster_path = self.creator.generate_poster(festival, lang=lang, brand_mode=self.brand_mode)
 
             # 4. Generate Festive Video (Reel/Story)
             logger.info(f"🎥 Generating branded festive video for {festival.festival_name}...")
-            video_path = self.creator.generate_video(festival, poster_path, lang=lang)
+            video_path = self.creator.generate_video(festival, poster_path, lang=lang, brand_mode=self.brand_mode)
 
             # 5. Generate Multi-Platform Caption
-            caption = self.creator.generate_caption(festival, lang=lang)
+            caption = self.creator.generate_caption(festival, lang=lang, platform="instagram", brand_mode=self.brand_mode)
 
             # Checkpoint progress to disk for fault-tolerant recovery
             try:
@@ -202,7 +238,9 @@ class FestivalSocialAgent:
                     "poster_path": str(poster_path.resolve()),
                     "video_path": str(video_path.resolve()),
                     "caption": caption,
-                }, indent=2), encoding="utf-8")
+                    "story_poll": story_poll,
+                    "ai_disclosure": ai_disclosure,
+                }, indent=2, ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
 
@@ -212,7 +250,7 @@ class FestivalSocialAgent:
         poster_caption_file.write_text(caption, encoding="utf-8")
         video_caption_file.write_text(caption, encoding="utf-8")
 
-        upload_results = {}
+        upload_results: Dict[str, Any] = {}
 
         if not dry_run:
             # 7. Publish to Social Media (Instagram, Facebook, WhatsApp)
@@ -224,24 +262,48 @@ class FestivalSocialAgent:
             # Upload video to Story / Status (force=True to allow both video & greeting card in festival package)
             try:
                 if video_path and video_path.exists():
-                    vid_ok = self.story_watcher.process_file(video_path, force=True)
+                    vid_ok = self.story_watcher.process_file(
+                        video_path,
+                        custom_caption=caption,
+                        force=True,
+                        brand_mode=self.brand_mode,
+                    )
                     upload_results["video"] = "PUBLISHED" if vid_ok else "STORED_FOR_RETRY"
-                    # Publish vertical video as an Instagram Reel (highest organic reach format per live analytics)
-                    try:
-                        reel_res = self.story_watcher.api_uploader.post_instagram_reel_direct(video_path, caption)
-                        upload_results["instagram_reel"] = reel_res.get("status", "SKIPPED")
-                        if reel_res.get("url"):
-                            upload_results["instagram_reel_url"] = reel_res["url"]
-                    except Exception as reel_err:
-                        logger.debug(f"Instagram Reel direct publish notice: {reel_err}")
-                        upload_results["instagram_reel"] = "SKIPPED"
+
+                    # Prevent DOUBLE Instagram posting:
+                    # Only try post_instagram_reel_direct() if process_file() did NOT already succeed on IG!
+                    watcher_res = getattr(self.story_watcher, "last_upload_results", {}) or {}
+                    vid_plat_res = watcher_res.get(video_path.name, {})
+                    ig_plat_status = str((vid_plat_res.get("instagram") or {}).get("status", "")).upper()
+                    ig_already_published = (ig_plat_status == "PUBLISHED") or (bool(vid_ok) and not vid_plat_res)
+
+                    if ig_already_published:
+                        upload_results["instagram_reel"] = "SKIPPED_ALREADY_PUBLISHED"
+                        logger.info(f"⏩ [Double-Post Guard] Skipping direct IG Reel upload for {video_path.name} (already published via process_file).")
+                    else:
+                        try:
+                            reel_res = self.story_watcher.api_uploader.post_instagram_reel_direct(video_path, caption)
+                            upload_results["instagram_reel"] = reel_res.get("status", "SKIPPED")
+                            if reel_res.get("url"):
+                                upload_results["instagram_reel_url"] = reel_res["url"]
+                            if reel_res.get("status") == "PUBLISHED":
+                                vid_ok = True
+                        except Exception as reel_err:
+                            logger.debug(f"Instagram Reel direct publish notice: {reel_err}")
+                            upload_results["instagram_reel"] = "SKIPPED"
+
                     if not vid_ok and video_path.exists():
                         self.story_watcher.queue_manager.enqueue_failed(
                             media_path=video_path,
                             caption=caption,
                             target_platforms=["instagram", "facebook", "whatsapp"],
                             failed_platforms={"general": "Upload incomplete"},
-                            metadata={"source": "festival_video", "festival": festival.festival_name},
+                            metadata={
+                                "source": "festival_video",
+                                "festival": festival.festival_name,
+                                "ai_disclosure": ai_disclosure,
+                                "story_poll": story_poll,
+                            },
                         )
             except Exception as e:
                 logger.warning(f"Video upload notice: {e}")
@@ -258,7 +320,12 @@ class FestivalSocialAgent:
             # Upload poster image to Story / Feed (force=True to allow both video & greeting card in festival package)
             try:
                 if poster_path and poster_path.exists():
-                    post_ok = self.story_watcher.process_file(poster_path, force=True)
+                    post_ok = self.story_watcher.process_file(
+                        poster_path,
+                        custom_caption=caption,
+                        force=True,
+                        brand_mode=self.brand_mode,
+                    )
                     upload_results["poster"] = "PUBLISHED" if post_ok else "STORED_FOR_RETRY"
                     if not post_ok and poster_path.exists():
                         self.story_watcher.queue_manager.enqueue_failed(
@@ -266,7 +333,12 @@ class FestivalSocialAgent:
                             caption=caption,
                             target_platforms=["instagram", "facebook", "whatsapp"],
                             failed_platforms={"general": "Upload incomplete"},
-                            metadata={"source": "festival_poster", "festival": festival.festival_name},
+                            metadata={
+                                "source": "festival_poster",
+                                "festival": festival.festival_name,
+                                "ai_disclosure": ai_disclosure,
+                                "story_poll": story_poll,
+                            },
                         )
             except Exception as e:
                 logger.warning(f"Poster upload notice: {e}")
@@ -294,7 +366,7 @@ class FestivalSocialAgent:
                         source="festival_agent",
                         media_names=[poster_path.name, video_path.name],
                         platforms=["instagram", "facebook", "whatsapp"],
-                        details={"festival": festival.festival_name}
+                        details={"festival": festival.festival_name, "brand_mode": self.brand_mode},
                     )
                 except Exception as e:
                     logger.debug(f"Limiter record notice: {e}")
@@ -331,16 +403,21 @@ class FestivalSocialAgent:
             upload_results = {"mode": "dry_run", "status": "GENERATED"}
 
         logger.info("=" * 65)
-        logger.info(f"✨ [CAMPAIGN COMPLETE] {festival.festival_name} processed for Chamunda Automobile!")
+        logger.info(f"✨ [CAMPAIGN COMPLETE] {festival.festival_name} processed (mode={self.brand_mode})!")
         logger.info("=" * 65)
 
         return {
             "status": "COMPLETED",
             "festival": festival.festival_name,
+            "brand_mode": self.brand_mode,
             "poster": str(poster_path),
             "video": str(video_path),
             "uploads": upload_results,
             "caption": caption,
+            "story_poll": story_poll,
+            "ai_disclosure": ai_disclosure,
+            "story_folder_uploads": story_uploads,
+            "post_folder_uploads": post_folder_uploads,
         }
 
     def _get_daily_re_showcase_info(self, today: datetime.date) -> FestivalInfo:
@@ -382,15 +459,65 @@ class FestivalSocialAgent:
             blessing_message_hi="चामुंडा ऑटोमोबाइल कलोल - रॉयल एनफील्ड के साथ आपकी हर यात्रा सुरक्षित, सशक्त और गौरवमयी रहे।",
             blessing_message_gu="ચામુંડા ઓટોમોબાઇલ કલોલ - રોયલ એન્ફિલ્ડ સાથે તમારી દરેક સવારી મંગલમય, સુરક્ષિત અને અડીખમ રહે.",
             blessing_message_en="Ride pure, ride proud with Chamunda Automobile Parts & Services (Royal Enfield Only). Safe journeys always!",
+            share_cta="Save this check before your next ride and share it with a Royal Enfield friend.",
         )
+
+    def _get_daily_growth_theme_info(self, today: datetime.date) -> FestivalInfo:
+        """Produces daily Growth Mindset / Stoicism / Science & Discipline theme for growth brand mode."""
+        day_name = today.strftime("%A")
+        date_str = today.strftime("%Y-%m-%d")
+        growth_themes = {
+            "Monday": ("Dopamine Reset & Deep Focus", "Protect the first 60 minutes of your week from passive scrolling.", "Your week is won in the first silent hour of Monday."),
+            "Tuesday": ("Stoic Calm Under Pressure", "Respond deliberately instead of reacting impulsively.", "Between stimulus and reaction lies your quiet power."),
+            "Wednesday": ("Fitness & Circadian Science", "Morning sunlight, hydration, and steady movement compound energy.", "Energy is built through rhythm, not caffeine spikes."),
+            "Thursday": ("Nature Metaphor: The Deep Oak", "Strong roots survive storms that break shallow ambition.", "Build hidden consistency long before applause arrives."),
+            "Friday": ("Discipline Beats Motivation", "Systems carry you on days motivation disappears.", "A small promise kept today beats a big plan delayed."),
+            "Saturday": ("Rest, Recovery & Mental Clarity", "Recovery is part of performance, not weakness.", "Slow mornings sharpen judgment for the week ahead."),
+            "Sunday": ("Weekly Reset & Intentionality", "Audit one habit to drop and one habit to protect next week.", "Five quiet minutes of planning saves five scattered days."),
+        }
+        title, desc, hook = growth_themes.get(day_name, ("Daily Discipline Reset", "One calm habit practiced daily transforms everything.", "Small daily reps compound faster than bursts of willpower."))
+
+        try:
+            from growth.social_analytics import SocialGrowthEngine
+
+            mem = SocialGrowthEngine().load_social_memory()
+            angles = mem.get("recommended_daily_angles") or []
+            if isinstance(angles, list) and angles:
+                angle = str(angles[today.toordinal() % len(angles)]).strip()
+                if angle and "error" not in angle.lower():
+                    desc = f"{desc} Featured angle: {angle}"
+        except Exception:
+            pass
+
+        return FestivalInfo(
+            is_festival=True,
+            festival_name=f"{day_name} Mindset Reset",
+            date_str=date_str,
+            significance=desc,
+            motorcycle_theme=title,
+            greeting_headline=title,
+            blessing_message_hi="आज की एक शांत और पक्की आदत आने वाले कल की नींव है। अनुशासन बनाए रखें।",
+            blessing_message_gu="આજની એક શાંત અને મક્કમ આદત આવતીકાલનો મજબૂત પાયો છે. શિસ્ત જાળવો.",
+            blessing_message_en=desc,
+            hook_angle=hook,
+            mindset_tie_in=desc,
+            share_cta="Save this reminder for tomorrow morning and share it with someone building quiet discipline.",
+            poll_question="Morning reset done today?",
+        )
+
+    def _get_daily_theme_info(self, today: datetime.date) -> FestivalInfo:
+        """Selects daily theme info according to configured brand_mode."""
+        if self.brand_mode == "growth":
+            return self._get_daily_growth_theme_info(today)
+        return self._get_daily_re_showcase_info(today)
 
     def run_daily_social_cycle(self, force: bool = False) -> Dict[str, Any]:
         """
         Executes the single daily social publishing cycle:
-        1. Checks strict 1-post-per-day rate limiter and sharp 11:30 PM window.
-        2. On festival days: generates and posts Chamunda Automobile Royal Enfield greeting card & video.
-        3. On non-festival days: generates daily Royal Enfield showcase & maintenance video/poster.
-        4. Uploads all media from Story/Post/ (never deleted).
+        1. Checks strict daily rate limiter and sharp 11:30 PM window.
+        2. On festival days: generates and posts festival poster, video, poll & AI disclosure.
+        3. On non-festival days: generates daily showcase/mindset theme campaign.
+        4. Uploads waiting Story/ and Story/Post/ media (never deletes Post folder content).
         5. Retries any stored pending queue items if available.
         """
         today = datetime.date.today()
@@ -408,25 +535,24 @@ class FestivalSocialAgent:
                 return {"status": "SKIPPED", "reason": "Daily generated limit reached", "date": today_str}
 
         logger.info("=" * 65)
-        logger.info(f"📱 [Daily Social Agent] Running Daily Social Publishing Workflow for {today_str}...")
+        logger.info(f"📱 [Daily Social Agent] Running Daily Social Publishing Workflow for {today_str} (mode={self.brand_mode})...")
         logger.info("=" * 65)
 
         # 1. Festival Check (Highest priority on festival days)
         festival = self.detector.get_festival_for_date(today)
         if festival and festival.is_festival:
             if force or not self.detector.is_campaign_posted(today_str, festival.festival_name):
-                logger.info(f"🌟 [Daily Social Agent] Today is {festival.festival_name}! Launching Chamunda Automobile festival campaign...")
+                logger.info(f"🌟 [Daily Social Agent] Today is {festival.festival_name}! Launching festival campaign...")
                 return self.run_festival_campaign(target_festival=festival, dry_run=False, force_upload=force)
             else:
                 logger.info(f"⏩ [Daily Social Agent] Festival campaign for '{festival.festival_name}' already posted today.")
         else:
-            # Daily Royal Enfield Showcase / Care Campaign on non-festival days
-            daily_theme = self._get_daily_re_showcase_info(today)
+            daily_theme = self._get_daily_theme_info(today)
             if force or not self.detector.is_campaign_posted(today_str, daily_theme.festival_name):
-                logger.info(f"🌟 [Daily Social Agent] Launching Chamunda Royal Enfield daily showcase ({daily_theme.festival_name})...")
+                logger.info(f"🌟 [Daily Social Agent] Launching daily campaign ({daily_theme.festival_name})...")
                 return self.run_festival_campaign(target_festival=daily_theme, dry_run=False, force_upload=force)
             else:
-                logger.info(f"⏩ [Daily Social Agent] Daily showcase for '{daily_theme.festival_name}' already posted today.")
+                logger.info(f"⏩ [Daily Social Agent] Daily campaign for '{daily_theme.festival_name}' already posted today.")
 
         # 2. Check Custom Drops in Story/ folder
         if self.story_watcher.get_pending_media():
@@ -435,9 +561,9 @@ class FestivalSocialAgent:
             if res:
                 return {"status": "COMPLETED", "source": "story_folder", "results": res}
 
-        # 3. Check Business Post in Story/Post/ folder (Chamunda Automobile Royal Enfield)
+        # 3. Check Business Post in Story/Post/ folder
         if self.story_watcher.get_post_media():
-            logger.info("📂 [Daily Social Agent] Publishing Royal Enfield business post from Story/Post/...")
+            logger.info("📂 [Daily Social Agent] Publishing post media from Story/Post/...")
             res = self.process_post_folder(dry_run=False, force=force)
             if res:
                 return {"status": "COMPLETED", "source": "post_folder", "results": res}
@@ -453,10 +579,8 @@ class FestivalSocialAgent:
         except Exception as e:
             logger.debug(f"Leftover sweep notice: {e}")
 
-        return {"status": "IDLE", "reason": "No pending actions", "date": today_str}
-
         logger.info("✨ [Daily Social Agent] Social workflow check complete.")
-        return {"status": "IDLE", "reason": "No pending content or festival today", "date": today_str}
+        return {"status": "IDLE", "reason": "No pending actions", "date": today_str}
 
     def check_and_run_background(self, force: bool = False) -> None:
         """

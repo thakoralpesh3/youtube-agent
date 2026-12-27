@@ -1,4 +1,5 @@
 import datetime
+import inspect
 import json
 import logging
 import os
@@ -23,6 +24,32 @@ SUPPORTED_EXTENSIONS = {
     ".mp4", ".mov", ".avi", ".mkv", ".webm",
     ".jpg", ".jpeg", ".png", ".webp"
 }
+
+_RE_KEYWORDS = ("chamunda", "bullet", "royal_enfield", "royalenfield", "enfield", "classic350", "classic_350", "himalayan")
+
+
+def _default_fallback_caption(media_path: Path) -> str:
+    """Returns a brand-appropriate fallback caption (avoids Chamunda defaults in growth mode)."""
+    brand_mode = (getattr(config, "SOCIAL_BRAND_MODE", None) or os.getenv("SOCIAL_BRAND_MODE", "auto")).strip().lower()
+    stem_lower = media_path.stem.lower()
+    is_re_file = any(kw in stem_lower for kw in _RE_KEYWORDS)
+    if brand_mode == "chamunda" or (brand_mode == "auto" and is_re_file):
+        return "Royal Enfield Specialized Care\n\n#ChamundaAutomobile #RoyalEnfield #Classic350"
+    readable = media_path.stem.replace("_", " ").replace("-", " ").strip().title()
+    if brand_mode == "growth":
+        return f"Daily discipline reminder: {readable}\n\n#Discipline #Stoicism #GrowthMindset"
+    return f"{readable}\n\n#DailyInspiration #Mindset"
+
+
+def _call_uploader_with_disclosure(fn, media_path: Path, caption: str, ai_disclosure: Optional[Dict[str, Any]]):
+    """Calls an API uploader method passing ai_disclosure only when accepted by its signature."""
+    if ai_disclosure is not None:
+        try:
+            if "ai_disclosure" in inspect.signature(fn).parameters:
+                return fn(media_path, caption, ai_disclosure=ai_disclosure)
+        except (TypeError, ValueError):
+            pass
+    return fn(media_path, caption)
 
 
 class SocialQueueManager:
@@ -130,6 +157,10 @@ class SocialQueueManager:
         dest_caption_path = dest_media_path.with_suffix(".txt")
         dest_caption_path.write_text(caption, encoding="utf-8")
 
+        meta = dict(metadata or {})
+        platform_captions = meta.get("platform_captions") if isinstance(meta.get("platform_captions"), dict) else {}
+        ai_disclosure_required = bool(meta.get("ai_disclosure_required", False))
+
         queue_item = {
             "id": unique_id,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -137,6 +168,8 @@ class SocialQueueManager:
             "media_path": str(dest_media_path.resolve()),
             "caption_path": str(dest_caption_path.resolve()),
             "caption": caption,
+            "platform_captions": platform_captions,
+            "ai_disclosure_required": ai_disclosure_required,
             "target_platforms": target_platforms,
             "published_platforms": published_platforms,
             "pending_platforms": pending_platforms,
@@ -144,7 +177,7 @@ class SocialQueueManager:
             "max_retries": 10,
             "status": "PENDING",
             "errors": failed_platforms,
-            "metadata": metadata or {},
+            "metadata": meta,
         }
 
         items = self.load_queue()
@@ -162,27 +195,13 @@ class SocialQueueManager:
     def get_pending_items(self) -> List[Dict[str, Any]]:
         """
         Returns all items currently awaiting retry.
-        Preserves all stored content indefinitely until successfully published across all target platforms.
+        Preserves all stored content indefinitely until successfully published across all target platforms
+        (never drops items as ARCHIVED_STALE or EXPIRED after 24h/48h).
         """
         items = self.load_queue()
         pending = []
         needs_save = False
-        now = datetime.datetime.now()
         for item in items:
-            # Expire ephemeral stories older than 48 hours to prevent infinite backlog thrashing
-            created_str = item.get("created_at")
-            if created_str:
-                try:
-                    c_dt = datetime.datetime.strptime(created_str, "%Y-%m-%d %H:%M:%S")
-                    if (now - c_dt).total_seconds() > 48 * 3600:
-                        if item.get("status") != "EXPIRED":
-                            item["status"] = "EXPIRED"
-                            item["pending_platforms"] = []
-                            needs_save = True
-                        continue
-                except Exception:
-                    pass
-
             if item.get("status") in ("EXHAUSTED", "EXPIRED", "COMPLETED"):
                 continue
 
@@ -223,7 +242,7 @@ class SocialQueueManager:
                 if cap_file.exists():
                     caption = cap_file.read_text(encoding="utf-8").strip()
                 else:
-                    caption = f"🔥 Royal Enfield Specialized Care\n\n#ChamundaAutomobile #RoyalEnfield #Bullet #Classic350"
+                    caption = _default_fallback_caption(f)
 
                 logger.info(f"🔄 [Social Queue] Recovering stranded failed file: {f.name}")
                 self.enqueue_failed(
@@ -270,6 +289,12 @@ class SocialQueueManager:
             return {"status": "ERROR", "message": f"Media file {media_path} does not exist"}
 
         caption = target_item.get("caption", "")
+        meta = target_item.get("metadata") or {}
+        platform_captions = target_item.get("platform_captions") or meta.get("platform_captions") or {}
+        ai_disclosure = meta.get("ai_disclosure")
+        if ai_disclosure is None and (target_item.get("ai_disclosure_required") or meta.get("ai_disclosure_required")):
+            ai_disclosure = {"ai_disclosure_required": True}
+
         pending_platforms = list(target_item.get("pending_platforms", []))
         published_platforms = target_item.get("published_platforms", [])
         errors = target_item.get("errors", {})
@@ -294,26 +319,27 @@ class SocialQueueManager:
         platforms_to_check = list(pending_platforms)
         for platform in platforms_to_check:
             p_lower = platform.lower()
+            p_caption = platform_captions.get(p_lower) or caption
             res = {}
             try:
                 if p_lower == "instagram":
                     logger.info(f"📸 [Retry -> Instagram] Attempting Direct API first...")
-                    res = api_uploader.post_instagram_direct(media_path, caption)
+                    res = _call_uploader_with_disclosure(api_uploader.post_instagram_direct, media_path, p_caption, ai_disclosure)
                     if res.get("status") != "PUBLISHED":
                         logger.info(f"📸 [Retry -> Instagram Browser Fallback] Posting {media_path.name}...")
-                        res = uploader.post_instagram_reel(media_path, caption)
+                        res = uploader.post_instagram_reel(media_path, p_caption)
                 elif p_lower == "facebook":
                     logger.info(f"📘 [Retry -> Facebook] Attempting Direct API first...")
-                    res = api_uploader.post_facebook_direct(media_path, caption)
+                    res = _call_uploader_with_disclosure(api_uploader.post_facebook_direct, media_path, p_caption, ai_disclosure)
                     if res.get("status") != "PUBLISHED":
                         logger.info(f"📘 [Retry -> Facebook Browser Fallback] Posting {media_path.name}...")
-                        res = uploader.post_facebook_story(media_path, caption)
+                        res = uploader.post_facebook_story(media_path, p_caption)
                 elif p_lower == "whatsapp":
                     logger.info(f"💬 [Retry -> WhatsApp] Attempting Direct API first...")
-                    res = api_uploader.post_whatsapp_direct(media_path, caption)
+                    res = _call_uploader_with_disclosure(api_uploader.post_whatsapp_direct, media_path, p_caption, ai_disclosure)
                     if res.get("status") != "PUBLISHED":
                         logger.info(f"💬 [Retry -> WhatsApp Browser Fallback] Posting {media_path.name}...")
-                        res = uploader.post_whatsapp_status(media_path, caption)
+                        res = uploader.post_whatsapp_status(media_path, p_caption)
             except Exception as e:
                 logger.warning(f"⚠️ [Retry -> {platform}] Exception during upload: {e}")
                 res = {"status": "FAILED", "reason": str(e)}
@@ -432,11 +458,11 @@ class SocialQueueManager:
             "remaining_pending": remaining,
         }
 
-    def sweep_and_publish_all_leftover_stories(self, max_items: Optional[int] = 10) -> Dict[str, Any]:
+    def sweep_and_publish_all_leftover_stories(self, max_items: Optional[int] = 10, force: bool = False) -> Dict[str, Any]:
         """
         Master Leftover Sweep for Social Media:
-        Runs on laptop boot / startup to sweep all pending, queued, and stranded stories,
-        uploading them to Instagram Stories, Facebook Stories, and WhatsApp Status.
+        Runs on laptop boot / startup (or scheduler --sweep-stories) to sweep all pending,
+        queued, and stranded stories, uploading them to Instagram, Facebook, and WhatsApp.
         """
         # 0. Check Story/Post/ for any content needing upload
         try:
@@ -445,7 +471,7 @@ class SocialQueueManager:
             post_media = watcher.get_post_media()
             if post_media:
                 logger.info(f"📂 [Social Sweep] Checking {len(post_media)} media file(s) in Story/Post/...")
-                watcher.upload_from_post_folder(force=False)
+                watcher.upload_from_post_folder(force=force)
         except Exception as e:
             logger.debug(f"Notice during Story/Post check in sweep: {e}")
 
@@ -461,7 +487,7 @@ class SocialQueueManager:
                     continue
                 if f.name not in tracked_filenames:
                     cap_file = f.with_suffix(".txt")
-                    caption = cap_file.read_text(encoding="utf-8").strip() if cap_file.exists() else "Royal Enfield Specialized Care #ChamundaAutomobile"
+                    caption = cap_file.read_text(encoding="utf-8").strip() if cap_file.exists() else _default_fallback_caption(f)
                     logger.info(f"📥 [Social Sweep] Enqueueing untracked pending file: {f.name}")
                     self.enqueue_failed(
                         media_path=f,
@@ -470,26 +496,12 @@ class SocialQueueManager:
                         metadata={"source": "pending_sweep"},
                     )
 
-        # 3. Clean and check stale items
+        # 3. Reactivate stale items without dropping >24h/48h queued stories
         items = self.load_queue()
-        now = datetime.datetime.now()
         needs_save = False
         for it in items:
-            created_str = it.get("created_at")
-            is_old = False
-            if created_str:
-                try:
-                    c_dt = datetime.datetime.strptime(created_str, "%Y-%m-%d %H:%M:%S")
-                    is_old = (now - c_dt).total_seconds() > 48 * 3600
-                except Exception:
-                    pass
-            if is_old:
-                if it.get("status") != "EXPIRED":
-                    it["status"] = "EXPIRED"
-                    it["pending_platforms"] = []
-                    needs_save = True
-                continue
-            if it.get("status") == "ARCHIVED_STALE" and len(it.get("pending_platforms", [])) > 0:
+            reactivate_statuses = ("ARCHIVED_STALE", "EXPIRED") if force else ("ARCHIVED_STALE",)
+            if it.get("status") in reactivate_statuses and len(it.get("pending_platforms", [])) > 0:
                 p = Path(it.get("media_path", ""))
                 if p.exists():
                     it["status"] = "PENDING"

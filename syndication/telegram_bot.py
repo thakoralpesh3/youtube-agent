@@ -33,6 +33,28 @@ def send_telegram_alert(message: str):
         return False
 
 
+def _is_chamunda_mode() -> bool:
+    mode = str(getattr(config, "SOCIAL_BRAND_MODE", "auto") or "auto").strip().lower()
+    return mode in ("chamunda", "re", "royal_enfield", "auto_shop")
+
+
+def _get_brand_label() -> str:
+    custom_name = str(getattr(config, "SOCIAL_BRAND_NAME", "") or "").strip()
+    if custom_name:
+        return custom_name
+    if _is_chamunda_mode():
+        return "Chamunda Automobile"
+    niche = str(getattr(config, "DEFAULT_NICHE", "Growth Mindset & Daily Discipline") or "").strip()
+    short_niche = niche.split("(")[0].split(",")[0].strip()
+    return short_niche or "Growth Mindset & Daily Discipline"
+
+
+def _get_daily_campaign_label() -> str:
+    if _is_chamunda_mode():
+        return "Daily Royal Enfield Showcase"
+    return f"Daily {_get_brand_label()} Campaign"
+
+
 class TelegramRemoteBot:
     """
     Autonomous Mobile Remote Control Bot via Telegram.
@@ -66,6 +88,7 @@ class TelegramRemoteBot:
 
     def handle_command(self, chat_id: int, text: str):
         text = text.strip().lower()
+        brand_label = _get_brand_label()
         if text.startswith("/start"):
             msg = (
                 "🤖 *YouTube & Social Media AI Agent - 24/7 Cloud Sentinel*\n\n"
@@ -75,7 +98,7 @@ class TelegramRemoteBot:
                 "• `/status` - Check 24/7 live health & security\n"
                 "• `/surprise` - ✨ Surprise me with a breakthrough creative idea!\n"
                 "• `/shorts` - Generate & upload Trilingual Shorts (EN, HI, GU)\n"
-                "• `/festival` - Run Chamunda Auto Festival Campaign\n"
+                f"• `/festival` - Run {brand_label} Festival/Daily Campaign\n"
                 "• `/pending` - Upload pending YouTube videos\n"
                 "• `/retry_social` - 🔄 Retry stored pending social stories (IG, FB, WA)\n"
                 "• `/security` - Run 5-point anti-hacker audit & harden"
@@ -86,7 +109,7 @@ class TelegramRemoteBot:
             from syndication.festival_detector import FestivalDetector
             detector = FestivalDetector()
             fest = detector.get_festival_for_date()
-            fest_name = fest.festival_name if fest else "Daily Royal Enfield Blessing"
+            fest_name = fest.festival_name if fest else _get_daily_campaign_label()
 
             pending_social_str = "0 Pending"
             try:
@@ -100,6 +123,7 @@ class TelegramRemoteBot:
             msg = (
                 "📊 *Agent 24/7 Live Status Report*\n\n"
                 f"• *Daemon*: 🟢 Running (24/7)\n"
+                f"• *Brand / Niche*: {brand_label}\n"
                 f"• *AI Model*: `{config.GEMINI_MODEL}`\n"
                 f"• *YouTube Auth*: {'✅ Active' if Path(config.YOUTUBE_TOKEN_FILE).exists() else '⚠️ Needs Auth'}\n"
                 f"• *Social Profile*: {'✅ Active (IG, FB, WA)' if (config.BASE_DIR / 'assets' / 'browser_profiles' / 'social_firefox' / 'cookies.sqlite').exists() else '⚠️ Incomplete'}\n"
@@ -121,7 +145,7 @@ class TelegramRemoteBot:
             threading.Thread(target=_run, daemon=True).start()
 
         elif text.startswith("/festival"):
-            self.send_message(chat_id, "🎉 *Launching Chamunda Automobile Festival Campaign...*")
+            self.send_message(chat_id, f"🎉 *Launching {brand_label} Festival Campaign...*")
             def _run():
                 try:
                     from syndication.festival_agent import FestivalSocialAgent

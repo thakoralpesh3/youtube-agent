@@ -35,6 +35,27 @@ logger = logging.getLogger(__name__)
 _BROWSER_LOCK = threading.RLock()
 
 
+def _truncate_caption_safe(caption: str, max_chars: int, platform_label: str) -> str:
+    """Truncates caption at a word/whitespace boundary and logs a warning if trimmed."""
+    text = (caption or "").strip()
+    if len(text) <= max_chars:
+        return text
+    try:
+        from syndication.platform_adapter import truncate_word_safe
+        trimmed = truncate_word_safe(text, max_chars)
+    except ImportError:
+        suffix = "..."
+        budget = max(0, max_chars - len(suffix))
+        cut = text[:budget].rstrip()
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:-|")
+        trimmed = f"{cut}{suffix}" if cut else text[:max_chars]
+    logger.warning(
+        f"✂️ [{platform_label}] Caption truncated safely from {len(text)} to {len(trimmed)} chars (limit {max_chars})."
+    )
+    return trimmed
+
+
 def with_browser_lock(func):
     """Decorator ensuring only one automated browser instance runs at a time."""
     def wrapper(*args, **kwargs):
@@ -748,7 +769,9 @@ class BrowserUploader:
             try:
                 caption_inputs = driver.find_elements(By.XPATH, "//div[@aria-label='Add a caption'] | //div[contains(@aria-label, 'caption')] | //div[@contenteditable='true']")
                 if caption_inputs:
-                    caption_inputs[-1].send_keys(caption[:120])
+                    safe_wa_caption = _truncate_caption_safe(caption, 120, "WhatsApp Web")
+                    if safe_wa_caption:
+                        caption_inputs[-1].send_keys(safe_wa_caption)
                     time.sleep(1)
             except Exception:
                 pass
@@ -915,7 +938,9 @@ class BrowserUploader:
                     "//div[@role='dialog']//div[@contenteditable='true' or contains(@aria-label, 'caption') or contains(@aria-label, 'Caption')]"
                 )
                 if caption_input:
-                    caption_input[0].send_keys(caption[:300])
+                    safe_ig_caption = _truncate_caption_safe(caption, 300, "Instagram Web")
+                    if safe_ig_caption:
+                        caption_input[0].send_keys(safe_ig_caption)
                     time.sleep(2)
             except Exception:
                 pass
@@ -999,7 +1024,9 @@ class BrowserUploader:
                 try:
                     cap_boxes = driver.find_elements(By.CSS_SELECTOR, "div[contenteditable='true'], textarea")
                     if cap_boxes:
-                        cap_boxes[0].send_keys(caption[:300])
+                        safe_fb_caption = _truncate_caption_safe(caption, 300, "Facebook Web")
+                        if safe_fb_caption:
+                            cap_boxes[0].send_keys(safe_fb_caption)
                         time.sleep(2)
                 except Exception:
                     pass
@@ -1051,6 +1078,21 @@ class BrowserUploader:
                 file_input.send_keys(str(video_path.resolve()))
                 logger.info("📤 Image attached to Facebook Story composer. Waiting for preview...")
                 time.sleep(6)
+
+                # Best-effort caption/text input for Facebook Photo Story (graceful no-op if UI omits it)
+                if caption and caption.strip():
+                    try:
+                        story_cap_boxes = driver.find_elements(
+                            By.XPATH,
+                            "//div[@contenteditable='true' or contains(@aria-label, 'caption') or contains(@aria-label, 'Add text')] | //textarea"
+                        )
+                        if story_cap_boxes:
+                            safe_fb_story_cap = _truncate_caption_safe(caption, 125, "Facebook Photo Story")
+                            if safe_fb_story_cap:
+                                story_cap_boxes[0].send_keys(safe_fb_story_cap)
+                                time.sleep(1)
+                    except Exception:
+                        logger.debug("ℹ️ [Facebook Photo Story] Caption box not available; continuing without caption.")
 
                 # Click 'Share to story' button
                 share_btn = wait.until(

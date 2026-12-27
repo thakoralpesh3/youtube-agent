@@ -266,3 +266,238 @@ if not WHATSAPP_TARGET_PHONE:
     except Exception:
         pass
 
+
+# ==============================================================================
+# 2026 Meta / Cross-Platform Social Specifications & Policy Constants
+# ==============================================================================
+META_GRAPH_API_VERSION = os.getenv("META_GRAPH_API_VERSION", "v21.0")
+META_AI_LABEL_POLICY_EFFECTIVE = "2026-12-02"
+META_DEFAULT_AI_DISCLOSURE = "Created with AI assistance (educational content)."
+
+# Brand mode: "chamunda" | "growth" | "auto"
+SOCIAL_BRAND_MODE = os.getenv("SOCIAL_BRAND_MODE", "auto").strip().lower() or "auto"
+
+# Official Meta March 2026 unified 9:16 safe zones (1080x1920)
+IG_REELS_SAFE_ZONE = {
+    "top": 269,
+    "bottom": 672,
+    "left": 65,
+    "right": 65,
+    "x_min": 65,
+    "x_max": 1015,
+    "y_min": 269,
+    "y_max": 1248,
+    "center_x": 540,
+    "caption_y": 1060,
+}
+IG_REELS_ORGANIC_SAFE_ZONE = {
+    "top": 250,
+    "bottom": 420,
+    "left": 60,
+    "right": 130,
+}
+FB_REELS_SAFE_ZONE = {
+    "top": 269,
+    "bottom": 672,
+    "left": 65,
+    "right": 65,
+    "x_min": 65,
+    "x_max": 1015,
+    "y_min": 269,
+    "y_max": 1248,
+    "center_x": 540,
+    "caption_y": 1040,
+}
+STORIES_SAFE_ZONE = {
+    "top": 269,
+    "bottom": 672,
+    "left": 65,
+    "right": 65,
+    "x_min": 65,
+    "x_max": 1015,
+    "y_min": 269,
+    "y_max": 1248,
+}
+WA_STATUS_SAFE_ZONE = {
+    "top": 288,
+    "bottom": 288,
+    "left": 65,
+    "right": 65,
+    "x_min": 65,
+    "x_max": 1015,
+    "y_min": 288,
+    "y_max": 1632,
+}
+# Intersection of YT Shorts + IG Reels + FB Reels/Stories (1080x1920)
+UNIVERSAL_VERTICAL_SAFE_BOX = {
+    "x_min": 65,
+    "x_max": 888,
+    "y_min": 288,
+    "y_max": 1248,
+    "w": 823,
+    "h": 960,
+}
+
+# Instagram 2025-2026 profile grid (3:4) & in-feed (4:5) vertical crop bounds
+IG_GRID_3X4_CROP_Y = (240, 1680)
+IG_FEED_4X5_CROP_Y = (285, 1635)
+
+# Meta Graph API carousel spec (4:5 mandatory for API schedulers; 3:4 is in-app only)
+CAROUSEL_API_SPEC = {
+    "width": 1080,
+    "height": 1350,
+    "ratio": "4:5",
+    "padding_x": 80,
+    "padding_y": 120,
+    "optimal_slides": (4, 5),
+    "deep_slides": (7, 10),
+}
+
+# Unified per-platform specs (caps, durations, safe zones, IST posting windows)
+SOCIAL_PLATFORM_SPECS = {
+    "youtube_shorts": {
+        "width": 1080,
+        "height": 1920,
+        "ratio": "9:16",
+        "safe_zone": SHORTS_SAFE_ZONE,
+        "hashtag_max": 5,
+        "hashtag_target": (3, 5),
+        "target_duration_sec": SHORTS_TARGET_DURATION_SEC,
+        "recommend_max_sec": 180,
+        "hard_max_sec": 180,
+        "hook_chars": 58,
+        "allow_links_in_caption": False,
+        "links_in_first_comment": False,
+        "ai_label_name": "Altered or synthetic content",
+    },
+    "youtube_long": {
+        "width": 1920,
+        "height": 1080,
+        "ratio": "16:9",
+        "safe_zone": {"top": 54, "bottom": 54, "left": 96, "right": 96},
+        "hashtag_max": 5,
+        "hashtag_target": (3, 5),
+        "target_duration_sec": (600, 960),
+        "recommend_max_sec": 3600,
+        "hard_max_sec": 43200,
+        "hook_chars": 50,
+        "allow_links_in_caption": True,
+        "links_in_first_comment": False,
+        "ai_label_name": "Altered or synthetic content",
+    },
+    "instagram_reels": {
+        "width": 1080,
+        "height": 1920,
+        "ratio": "9:16",
+        "safe_zone": IG_REELS_SAFE_ZONE,
+        "organic_safe_zone": IG_REELS_ORGANIC_SAFE_ZONE,
+        "grid_crop_y": IG_GRID_3X4_CROP_Y,
+        "feed_crop_y": IG_FEED_4X5_CROP_Y,
+        "hashtag_max": 5,  # Official Dec 18, 2025 Meta cap
+        "hashtag_target": (3, 5),
+        "target_duration_sec": (15, 60),
+        "recommend_max_sec": 180,  # >3m loses ~50% non-follower reach
+        "hard_max_sec": 900,
+        "hook_chars": 125,
+        "allow_links_in_caption": False,
+        "links_in_first_comment": True,
+        "best_ist_windows": {
+            "days": ["Tue", "Wed", "Thu"],
+            "times": ["09:00", "12:00", "18:00", "19:00"],
+            "stories_times": ["07:00-09:00", "20:00-22:00"],
+        },
+        "ai_label_name": "AI info",
+    },
+    "instagram_stories": {
+        "width": 1080,
+        "height": 1920,
+        "ratio": "9:16",
+        "safe_zone": STORIES_SAFE_ZONE,
+        "hashtag_max": 2,
+        "hashtag_target": (0, 2),
+        "target_duration_sec": (10, 15),
+        "recommend_max_sec": 60,
+        "hard_max_sec": 60,
+        "hook_chars": 90,
+        "allow_links_in_caption": False,
+        "links_in_first_comment": False,
+        "best_ist_windows": {
+            "days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+            "times": ["07:00", "08:00", "20:00", "21:00"],
+        },
+        "ai_label_name": "AI info",
+    },
+    "instagram_carousel": {
+        "width": CAROUSEL_API_SPEC["width"],
+        "height": CAROUSEL_API_SPEC["height"],
+        "ratio": CAROUSEL_API_SPEC["ratio"],
+        "safe_zone": {
+            "top": CAROUSEL_API_SPEC["padding_y"],
+            "bottom": CAROUSEL_API_SPEC["padding_y"],
+            "left": CAROUSEL_API_SPEC["padding_x"],
+            "right": CAROUSEL_API_SPEC["padding_x"],
+        },
+        "hashtag_max": 5,
+        "hashtag_target": (3, 5),
+        "optimal_slides": CAROUSEL_API_SPEC["optimal_slides"],
+        "deep_slides": CAROUSEL_API_SPEC["deep_slides"],
+        "hook_chars": 125,
+        "allow_links_in_caption": False,
+        "links_in_first_comment": True,
+        "best_ist_windows": {
+            "days": ["Tue", "Wed", "Thu"],
+            "times": ["09:00", "12:00", "18:00", "19:00"],
+        },
+        "ai_label_name": "AI info",
+    },
+    "facebook_reels": {
+        "width": 1080,
+        "height": 1920,
+        "ratio": "9:16",
+        "safe_zone": FB_REELS_SAFE_ZONE,
+        "grid_crop_y": IG_GRID_3X4_CROP_Y,
+        "feed_crop_y": IG_FEED_4X5_CROP_Y,
+        "hashtag_max": 5,
+        "hashtag_target": (0, 3),
+        "target_duration_sec": (20, 60),
+        "recommend_max_sec": 90,
+        "hard_max_sec": 14400,
+        "hook_chars": 125,  # Mobile "See more" cutoff
+        "allow_links_in_caption": False,  # Dec 2025 external link penalty
+        "links_in_first_comment": True,
+        "ai_label_name": "AI info",
+    },
+    "facebook_feed": {
+        "width": 1080,
+        "height": 1350,
+        "ratio": "4:5",
+        "safe_zone": {"top": 80, "bottom": 80, "left": 80, "right": 80},
+        "hashtag_max": 5,
+        "hashtag_target": (0, 2),
+        "hook_chars": 125,  # Mobile "See more" cutoff
+        "allow_links_in_caption": False,
+        "links_in_first_comment": True,
+        "ai_label_name": "AI info",
+    },
+    "whatsapp_status": {
+        "width": 1080,
+        "height": 1920,
+        "ratio": "9:16",
+        "safe_zone": WA_STATUS_SAFE_ZONE,
+        "hashtag_max": 0,
+        "hashtag_target": (0, 0),
+        "target_duration_sec": (15, 30),
+        "recommend_max_sec": 30,
+        "hard_max_sec": 90,
+        "max_mb": 15,
+        "hook_chars": 140,
+        "caption_max_chars": 140,
+        "allow_links_in_caption": False,
+        "links_in_first_comment": False,
+        "best_ist_windows": {
+            "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "times": ["06:30", "07:30", "08:30"],
+        },
+        "ai_label_name": "AI disclosure note",
+    },
+}
